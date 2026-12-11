@@ -1,0 +1,4 @@
+#include "resources/resource.h"
+IDI_APP ICON "resources\\app.ico"
+// 同一 ICO 的原始字节：标题栏用 lg::IconImage 画彩色图标
+2 RCDATA "resources\\app.ico"
