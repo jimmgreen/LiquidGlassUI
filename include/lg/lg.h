@@ -9,6 +9,7 @@
 #include "Shader.h"
 #include "Material.h"
 #include "Icons.h"
+#include "GlassIcons.h"
 #include "IconImage.h"
 #include "Draw.h"
 #include "GlassPaint.h"

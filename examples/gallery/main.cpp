@@ -416,6 +416,27 @@ private:
     float alpha_;
 };
 
+// 液态玻璃彩色图标（lg::DrawGlassIcon）；tint 只对文件夹生效。
+class GlassIconMark : public lg::ControlOf<GlassIconMark> {
+public:
+    GlassIconMark(lg::GlassIcon icon, float size, lg::Color tint = lg::Color{0.0f, 0.0f, 0.0f, 0.0f})
+        : icon_(icon), size_(size), tint_(tint) {}
+
+protected:
+    lg::Size Measure(lg::Size, const lg::Theme&) override { return {size_, size_}; }
+    void Draw(lg::Painter& painter, const lg::Theme&) override {
+        const lg::Rect& a = AbsoluteBounds();
+        const lg::Rect r{a.x + (a.w - size_) * 0.5f, a.y + (a.h - size_) * 0.5f, size_, size_};
+        if (tint_.a > 0.0f) lg::DrawGlassIcon(painter, icon_, r, tint_);
+        else lg::DrawGlassIcon(painter, icon_, r);
+    }
+
+private:
+    lg::GlassIcon icon_;
+    float size_;
+    lg::Color tint_;
+};
+
 // 竖条（议程卡片里每个事件左边的 w-1 色条）。
 class Bar : public lg::ControlOf<Bar> {
 public:
@@ -984,6 +1005,45 @@ lg::Column& Ex(lg::Column& page, std::wstring_view title, std::wstring_view capt
     frame.Margin(Thickness{0.0f, 8.0f, 0.0f, 0.0f});
     frame.MinSize(Size{0.0f, min_h > 0.0f ? min_h : 160.0f});   // 小演示也给一样的高度，页面节奏整齐
     return frame;
+}
+
+void PageGlassIcons(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    static std::vector<std::wstring> names;   // PageText 的文字须活过页面
+    const int count = static_cast<int>(GlassIcon::Count);
+    if (names.empty())
+        for (int i = 1; i < count; ++i) {
+            const std::string_view n = GlassIconName(static_cast<GlassIcon>(i));
+            names.emplace_back(n.begin(), n.end());
+        }
+    auto& all = Ex(page, L"Set", L"Files, places and commands in full colour: a saturated body under a pane of glass.")
+                    .Add<Column>();
+    all.Spacing(18.0f);
+    Row* row = nullptr;
+    for (int i = 1; i < count; ++i) {
+        if ((i - 1) % 6 == 0) {
+            row = &all.Add<Row>();
+            row->Spacing(8.0f).AlignCross(CrossAlign::Start);
+        }
+        auto& cell = row->Add<Column>();
+        cell.Spacing(6.0f).AlignCross(CrossAlign::Center);
+        cell.MinSize(Size{96.0f, 0.0f}).MaxSize(Size{96.0f, 100000.0f});
+        cell.Add<GlassIconMark>(static_cast<GlassIcon>(i), 40.0f);
+        cell.Add<PageText>(names[static_cast<size_t>(i - 1)], 12.0f, 400, PageText::Tone::Muted);
+    }
+    auto& sizes = Ex(page, L"Sizes", L"16, 20, 24, 32 and 48: the same artwork stays readable in a sidebar row.")
+                      .Add<Column>();
+    sizes.Spacing(14.0f).AlignCross(CrossAlign::Start);
+    for (GlassIcon icon : {GlassIcon::Folder, GlassIcon::Downloads, GlassIcon::Pc, GlassIcon::RecycleBin}) {
+        auto& r = sizes.Add<Row>();
+        r.Spacing(18.0f).AlignCross(CrossAlign::End);
+        for (float s : {16.0f, 20.0f, 24.0f, 32.0f, 48.0f}) r.Add<GlassIconMark>(icon, s);
+    }
+    auto& tints = Ex(page, L"Accent", L"The folder follows the accent colour; other icons keep their own.").Add<Row>();
+    tints.Spacing(18.0f).AlignCross(CrossAlign::Center);
+    tints.Add<GlassIconMark>(GlassIcon::Folder, 48.0f);
+    for (uint32_t hex : {0xFF8A1Fu, 0x34C759u, 0xA25BFFu, 0xFF4F9Au, 0x8A96A8u})
+        tints.Add<GlassIconMark>(GlassIcon::Folder, 48.0f, Color::Hex(hex));
 }
 
 using PageFn = void (*)(lg::Window&, lg::Column&);
@@ -2661,6 +2721,7 @@ const PageSpec kPages[] = {
     {nullptr, L"chip", L"Chip / Tag", L"Small glass labels to filter, tag and remove.", PageChip},
     {L"Content", L"label", L"Label", L"Page text in a tone; when it is cut short, a pane of glass flows out of it with the rest.", PageLabel},
     {nullptr, L"icon-view", L"Icon View", L"A library icon on its own, in a drop of clear glass, or on a tinted glass tile.", PageIconView},
+    {nullptr, L"glass-icons", L"Glass Icons", L"Full-colour liquid-glass icons for files, places and commands.", PageGlassIcons},
     {nullptr, L"list", L"List", L"Rows of things; the selection is a drop of glass that slides between them.", PageList},
     {nullptr, L"tree", L"Tree", L"An outline; children flow out from under their parent.", PageTree},
     {nullptr, L"context-menu", L"Context Menu", L"Right-click: a drop condenses under the pointer and grows into a menu.", PageContextMenu},
