@@ -42,6 +42,14 @@ lg::Color Alpha(lg::Color c, float a) {
     return c;
 }
 
+lg::Color Mix(lg::Color a, lg::Color b, float t) {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
+}
+
+// 悬停底板在行间滑行；进度条数值变化时补间。都只在运动中 Animate。
+constexpr kit::SpringParam kGlide{24.0f, 0.82f};
+constexpr kit::SpringParam kFill = kit::FromDuration(0.55f, 0.1f);
+
 // 外层布局可在测量后收缩或拉伸表格。内容宽按最终视口和固定列宽计算，避免右侧多出一段空滚动区。
 class GridViewport : public lg::Scroll {
     void Arrange(const lg::Rect& a) override {
@@ -161,9 +169,25 @@ public:
     float height = 42.0f, drag_origin = 0.0f, drag_width = 0.0f;
     bool ascending = true, pending = false, invalid = false;
     bool cellSelection = false;
-    kit::Spring lens, heat;
-    int hot = -1;
+    kit::Spring lens, heat, glide, headHeat;
+    int hot = -1, hotCol = -1, headCol = -1;
+    bool headHot = false;
     uint64_t revision = 0;
+    // 正在补间的进度格（原始行列号）；静止后移除，平时为空。
+    struct Fill { int row, col; kit::Spring s; };
+    std::vector<Fill> fills;
+
+    void Wake() {
+        Animate();
+        owner.Invalidate();
+    }
+    float Progress(int r, int c) const {
+        return static_cast<float>(std::clamp(Decimal(owner.Cell(r, c)).value_or(0), 0.0, 100.0));
+    }
+    float ShownProgress(int r, int c) const {
+        for (const auto& f : fills) if (f.row == r && f.col == c) return std::clamp(f.s.x, 0.0f, 100.0f);
+        return Progress(r, c);
+    }
 
     bool Valid(int r, int c) const {
         return r >= 0 && r < owner.Count() && c >= 0 && c < owner.ColumnCount();
@@ -249,6 +273,7 @@ public:
     void Reset() {
         ++revision;
         selected = column = head_down = resize = -1;
+        fills.clear();
         Reorder();
         Recount();
         scroll.ScrollToY(0, false);
@@ -320,10 +345,12 @@ protected:
         down_col = c;
         // 按下到抬起之间不要移动半露出的行，否则按钮和勾选会错过释放事件。
         owner.SetCurrent(r, c, false);
+        owner.Invalidate();   // 按钮格的按下态
     }
     void OnMouseUp(lg::Point local, uint32_t) override {
         const int r = down, c = down_col;
         down = -1;
+        owner.Invalidate();
         if (!Valid(r, c) || r != Row(local.y) || c != Col(local.x) || !scroll.AbsoluteBounds().Contains(
             local.x + AbsoluteBounds().x, local.y + AbsoluteBounds().y)) return;
         const auto kind = cols[c].kind;
@@ -349,16 +376,33 @@ protected:
                 } else ResetTip();
             }
         }
-        if (now == hot) return;
+        if (headHot) {   // 指针从表头进入表体时，DataGrid 不一定收到离开
+            headHot = false;
+            headCol = -1;
+            Animate();
+            owner.Invalidate();
+        }
+        const int col = Col(local.x);
+        if (now == hot) {
+            if (col != hotCol) {
+                hotCol = col;
+                owner.Invalidate();
+            }
+            return;
+        }
+        // 从表外进入时直接落在该行，行间移动时底板滑过去。
+        if (now >= 0 && (hot < 0 || heat.x < 0.05f)) glide.Snap(static_cast<float>(owner.ViewIndex(now)));
         hot = now;
+        hotCol = col;
         Animate();
         Invalidate();
     }
     void OnMouseLeave() override {
         lg::Control::OnMouseLeave();
         ResetTip();
-        hot = -1;
+        hot = hotCol = -1;
         Animate();
+        owner.Invalidate();
     }
     lg::CursorShape CursorAt(lg::Point local) const override {
         const int c = Col(local.x);
@@ -371,13 +415,26 @@ protected:
     bool OnAnimate(float dt) override {
         const float target = static_cast<float>(owner.ViewIndex(selected));
         const float hover = hot < 0 ? 0.0f : 1.0f;
+        const float head = headHot || resize >= 0 ? 1.0f : 0.0f;
         bool moving = lg::Control::OnAnimate(dt);
         if (MotionScale() <= 0) {
             lens.Snap(target);
             heat.Snap(hover);
+            headHeat.Snap(head);
+            if (hot >= 0) glide.Snap(static_cast<float>(owner.ViewIndex(hot)));
+            fills.clear();
         } else {
             moving = lens.Step(target, kit::kSlide, dt) || moving;
             moving = heat.Step(hover, kit::kPress, dt) || moving;
+            moving = headHeat.Step(head, kit::kPress, dt) || moving;
+            if (hot >= 0) moving = glide.Step(static_cast<float>(owner.ViewIndex(hot)), kGlide, dt) || moving;
+            for (auto it = fills.begin(); it != fills.end();) {
+                if (!Valid(it->row, it->col) || !it->s.Step(Progress(it->row, it->col), kFill, dt)) it = fills.erase(it);
+                else {
+                    moving = true;
+                    ++it;
+                }
+            }
         }
         owner.Invalidate();
         return moving;
@@ -428,16 +485,30 @@ void GridBody::Header(lg::Painter& p, const lg::Theme& t, bool prepare) {
         DrawBoxShadow(p, a, 18.0f, 10.0f, 28.0f, {0, 0, 0, page.dark ? 0.18f : 0.09f});
         pane::Paint(p, owner, a.Inset(0.5f, 0.5f), 18, 1, page.dark, page.stage, HostMaterial(owner));
         p.StrokeRoundedRect(a.Inset(0.5f, 0.5f), 18, page.border_strong, 1);
+        // 表头不再是一条灰胶囊：玻璃顶部一层很淡的磨砂渐变，底边一根发丝线把表头和表体分开。
+        p.PushClip(bar);
+        p.FillRoundedRectLinear({a.x + 1, a.y + 1, a.w - 2, bar.h + 16}, 17,
+            Alpha(page.foreground, page.dark ? 0.06f : 0.04f), Alpha(page.foreground, 0.0f));
+        p.PopClip();
+        p.FillRoundedRect({a.x + kPad + 6, bar.Bottom() - 1, std::max(0.0f, a.w - 2 * kPad - 12), 1}, 0.5f,
+            Alpha(page.foreground, page.dark ? 0.12f : 0.085f));
         p.PushClip(bar.Inset(4, 0));
-        p.FillRoundedRectLinear(bar.Inset(7, 4), 12, Alpha(page.foreground, 0.075f), Alpha(page.foreground, 0.035f));
     }
     const auto [begin, end] = VisibleColumns(scroll.OffsetX(), bar.w);
+    const int lastCol = NextColumn(owner.ColumnCount() - 1, -1);
+    const float divider = kit::Saturate(headHeat.x);
     labels.resize(end - begin);
     for (int i = begin; i < end; ++i) {
         const auto& col = cols[i];
         lg::Rect r{bar.x + edges[i] - scroll.OffsetX(), bar.y, edges[i + 1] - edges[i], bar.h};
         if (r.Intersect(bar).IsEmpty()) continue;
-        if (!prepare) p.FillRoundedRect({r.Right() - 0.5f, r.y + 13, 1, 14}, 0.5f, page.border_strong);
+        // 列分隔只在指向表头 / 拖宽时浮现，静止的表头保持干净；正在拖的那根用强调色。
+        if (!prepare && i != lastCol && col.visible) {
+            const bool dragging = resize == i;
+            const float k = dragging ? 1.0f : divider;
+            if (k > 0.01f) p.FillRoundedRect({r.Right() - 0.75f, r.y + 12, 1.5f, 16}, 0.75f,
+                dragging ? page.ring : Alpha(page.border_strong, k));
+        }
         if (col.kind == GridKind::Check) {
             if (!prepare) CheckMark(p, r, owner.CheckState(i), page, col.editable && eligible[i] > 0);
             continue;
@@ -445,12 +516,13 @@ void GridBody::Header(lg::Painter& p, const lg::Theme& t, bool prepare) {
         auto box = r.Inset(9, 0);
         if (i == sort) {
             if (!prepare) DrawIcon(p, ascending ? lg::Icon::ArrowUp02 : lg::Icon::ArrowDown02,
-                {box.Right() - 13, r.y + (r.h - 13) / 2, 13, 13}, page.foreground);
+                {box.Right() - 13, r.y + (r.h - 13) / 2, 13, 13}, page.ring);
             box.w -= 16;
         }
         auto& label = labels[i - begin];
         label.Set(col.title, type::kCaption, 600);
-        TextCell(p, label, box, col.align, i == sort ? page.foreground : page.muted_fg, page.stage, prepare);
+        const bool lit = i == sort || (i == headCol && col.sortable && resize < 0);
+        TextCell(p, label, box, col.align, lit ? page.foreground : page.muted_fg, page.stage, prepare);
     }
     if (!prepare) p.PopClip();
 }
@@ -469,12 +541,41 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
     const auto band = [&](float index) {
         return lg::Rect{view.x + kPad, a.y + index * height + 2, std::max(1.0f, view.w - kBar - kPad), height - 4};
     };
+    const lg::Color white{1, 1, 1, 1};
+    const int lensRow = owner.ViewIndex(selected);
+    if (!prepare) {
+        // 行间发丝线：两端留白，选中行和悬停行上下两根让出来。
+        const float x0 = view.x + kPad + 12, x1 = view.Right() - kBar - 10;
+        const auto line = Alpha(page.foreground, page.dark ? 0.07f : 0.06f);
+        const int hoverRow = heat.x > 0.5f ? static_cast<int>(std::lround(glide.x)) : -9;
+        for (int i = std::max(first, 1); i < last; ++i) {
+            if (i == lensRow || i == lensRow + 1 || i == hoverRow || i == hoverRow + 1 || x1 <= x0) continue;
+            p.FillRoundedRect({x0, std::round(a.y + i * height) - 0.5f, x1 - x0, 1}, 0.5f, line);
+        }
+        // 悬停底板：一块在行间滑行的淡色板，靠近选中透镜时让开。
+        const float h = kit::Saturate(heat.x);
+        if (h > 0.01f && glide.x > -0.5f) {
+            float k = h;
+            if (selected >= 0 && !cellSelection) k *= kit::Saturate(std::abs(glide.x - lens.x));
+            if (k > 0.01f) {
+                const auto strip = band(glide.x);
+                p.FillRoundedRectLinear(strip, 11, Alpha(page.foreground, (page.dark ? 0.075f : 0.06f) * k),
+                    Alpha(page.foreground, (page.dark ? 0.05f : 0.035f) * k));
+            }
+        }
+    }
     if (!prepare && selected >= 0) {
         // 仅选中行使用一块玻璃。格内文字在透镜上方单独绘制，移动时数值也保持清晰。
         auto r = band(lens.x);
         if (cellSelection && Valid(selected, column)) {
             r.x = a.x + edges[column] + 2;
             r.w = std::max(1.0f, edges[column + 1] - edges[column] - 4);
+        }
+        // 液滴：滑动时顺着运动方向拉长、横向微收，停下回弹成原形。
+        const float stretch = std::min(0.38f, std::abs(lens.v) * 0.028f);
+        if (stretch > 0.001f) {
+            const float dw = r.w * stretch * 0.035f, dh = r.h * stretch;
+            r = {r.x + dw / 2, r.y - dh / 2, r.w - dw, r.h + dh};
         }
         if (!view.Intersect(r).IsEmpty()) {
             cap::Spec spec;
@@ -488,15 +589,17 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
             spec.press = std::min(1.0f, std::abs(lens.v) * 0.05f);
             spec.swell = 1.006f;
             cap::Paint(p, owner, spec);
-            p.FillRoundedRect(r, 11, Alpha(page.ring, page.dark ? 0.24f : 0.11f));
-            p.StrokeRoundedRect(r, 11, Alpha(page.ring, 0.28f), 0.8f);
+            // 淡色染透 + 顶部一层高光，边缘一圈细亮线：像透镜，不像色块。
+            p.FillRoundedRect(r, 11, Alpha(page.ring, page.dark ? 0.2f : 0.085f));
+            p.FillRoundedRectLinear(r.Inset(1, 1), 10, Alpha(white, page.dark ? 0.09f : 0.42f), Alpha(white, 0.0f));
+            p.StrokeRoundedRect(r.Inset(0.5f, 0.5f), 10.5f, Alpha(page.ring, page.dark ? 0.42f : 0.26f), 0.8f);
+            p.FillRoundedRect({r.x + 14, r.y + 1, std::max(0.0f, r.w - 28), 1}, 0.5f, Alpha(white, page.dark ? 0.18f : 0.85f));
         }
     }
     for (int i = first; i < last; ++i) {
         const int r = order[i];
         const auto strip = band(static_cast<float>(i));
         if (!prepare) {
-            if (r == hot && r != selected) p.FillRoundedRect(strip, 11, Alpha(page.foreground, 0.065f * kit::Saturate(heat.x)));
             if (marked[r]) {
                 p.FillRoundedRect(strip, 11, Alpha(page.ring, 0.09f));
                 p.FillRoundedRect({strip.x, strip.y + 9, 3, strip.h - 18}, 1.5f, page.ring);
@@ -527,30 +630,52 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
                 if (!prepare) p.PopClip();
             } else if (col.kind == GridKind::Progress) {
                 const int n = static_cast<int>(std::clamp(Decimal(value).value_or(0), 0.0, 100.0));
-                if (!prepare && box.w > 44) {
-                    lg::Rect track{box.x, box.y + box.h / 2 - 2.5f, box.w - 42, 5};
-                    p.FillRoundedRect(track, 2.5f, page.border_strong);
-                    track.w *= n * 0.01f;
-                    if (track.w > 0) p.FillRoundedRect(track, std::min(track.w / 2, 2.5f), page.ring);
+                if (!prepare && box.w > 50) {
+                    // 嵌进玻璃的槽：上深下浅；液柱上亮下饱和，顶边一道高光。满格转成功色。
+                    const lg::Rect track{box.x, std::round(box.y + box.h / 2) - 3, box.w - 46, 6};
+                    p.FillRoundedRectLinear(track, 3, Alpha(page.foreground, page.dark ? 0.17f : 0.11f),
+                        Alpha(page.foreground, page.dark ? 0.09f : 0.05f));
+                    const float shown = ShownProgress(r, c);
+                    if (shown > 0.05f) {
+                        lg::Rect fill = track;
+                        fill.w = std::max(6.0f, track.w * shown * 0.01f);
+                        const auto tint = Mix(page.ring, t.success, kit::Smooth(96.0f, 100.0f, shown));
+                        p.FillRoundedRectLinear(fill, 3, Mix(tint, white, page.dark ? 0.22f : 0.3f), tint);
+                        if (fill.w > 10) p.FillRoundedRect({fill.x + 3, fill.y + 1, fill.w - 6, 1}, 0.5f,
+                            Alpha(white, page.dark ? 0.35f : 0.6f));
+                    }
                 }
                 run.Set(std::to_wstring(n) + L"%", type::kCaption, 500);
-                TextCell(p, run, box, lg::Align::Trailing, ink, page.stage, prepare);
+                TextCell(p, run, box, lg::Align::Trailing, n == 0 ? page.muted_fg : ink, page.stage, prepare);
             } else {
                 const bool button = col.kind == GridKind::Button;
+                const bool over = button && hot == r && hotCol == c;
                 if (!prepare && button) {
-                    const auto pill = cell.Inset(6, std::max(5.0f, (cell.h - 27) / 2));
-                    // 小按钮复用表面的颜色和高光，避免每个单元格再采样一次背景。
-                    const float glow = hot == r ? 0.09f : 0.0f;
-                    const lg::Color top{1, 1, 1, (page.dark ? 0.16f : 0.86f) + glow};
-                    p.FillRoundedRectLinear(pill, pill.h / 2, top, Alpha(page.ring, 0.09f + glow));
-                    p.StrokeRoundedRect(pill, pill.h / 2, page.border_strong, 0.8f);
+                    // 中性玻璃小胶囊：整列不再是一排蓝块。指向时染一点强调色，按下内缩并压暗。
+                    // 复用表面的颜色和高光，避免每个单元格再采样一次背景。
+                    const bool pressed = down == r && down_col == c;
+                    auto pill = cell.Inset(8, std::max(6.0f, (cell.h - 26) / 2));
+                    if (pressed) pill = pill.Inset(1.0f, 0.75f);
+                    const float rr = pill.h / 2;
+                    p.FillRoundedRectLinear(pill, rr,
+                        Alpha(white, page.dark ? (over ? 0.2f : 0.12f) : (over ? 0.96f : 0.8f)),
+                        Alpha(white, page.dark ? (over ? 0.1f : 0.05f) : (over ? 0.66f : 0.46f)));
+                    if (over) p.FillRoundedRect(pill, rr, Alpha(page.ring, page.dark ? 0.18f : 0.09f));
+                    if (pressed) p.FillRoundedRect(pill, rr, Alpha(page.foreground, page.dark ? 0.08f : 0.06f));
+                    p.StrokeRoundedRect(pill.Inset(0.4f, 0.4f), rr - 0.4f,
+                        over ? Alpha(page.ring, page.dark ? 0.55f : 0.4f) : Alpha(page.foreground, page.dark ? 0.16f : 0.11f), 0.8f);
+                    if (!pressed) p.FillRoundedRect({pill.x + rr, pill.y + 1, std::max(0.0f, pill.w - 2 * rr), 1}, 0.5f,
+                        Alpha(white, page.dark ? 0.22f : 0.95f));
                 }
                 if (col.kind == GridKind::Choice && owner.CanEdit(r, c)) {
-                    if (!prepare) DrawIcon(p, lg::Icon::ChevronDown, {box.Right() - 13, box.y + (box.h - 13) / 2, 13, 13}, page.muted_fg);
+                    // 下拉箭头平时退到背景里，只在指向或选中的行露出来。
+                    const bool live = hot == r || selected == r;
+                    if (!prepare) DrawIcon(p, lg::Icon::ChevronDown, {box.Right() - 13, box.y + (box.h - 13) / 2, 13, 13},
+                        live ? page.muted_fg : Alpha(page.muted_fg, 0.4f));
                     box.w -= 16;
                 }
                 run.Set(value, button ? type::kCaption : type::kBody, button || marked[r] ? 600 : 500, col.font);
-                TextCell(p, run, box, button ? lg::Align::Center : col.align, ink, page.stage, prepare);
+                TextCell(p, run, box, button ? lg::Align::Center : col.align, over ? page.ring : ink, page.stage, prepare);
             }
             if (!prepare && current && owner.FocusVisible()) DrawFocusRing(p, focus.Inset(1, 1), 7);
         }
@@ -662,13 +787,19 @@ const std::wstring& DataGrid::Cell(int r, int c) const {
 }
 
 void detail::GridBody::Apply(std::span<GridCellUpdate> updates) {
-    bool changed = false, reorder = false, reveal = false;
+    bool changed = false, reorder = false, reveal = false, tween = false;
     for (auto& [r, c, value] : updates) {
         if (!Valid(r, c) || owner.Cell(r, c) == value) continue;
         if (r == selected && c == column && owner.Editing()) owner.CancelEdit();
         auto& row = rows[r];
         if (row.size() <= static_cast<size_t>(c)) row.resize(c + 1);
         if (!editable && cols[c].kind == GridKind::Check) ticks[c] += (value == L"1") - (row[c] == L"1");
+        if (cols[c].kind == GridKind::Progress && HostOf() && MotionScale() > 0) {
+            // 从当前显示值（可能正在补间）出发，保留速度，连续改值不会跳。
+            auto it = std::find_if(fills.begin(), fills.end(), [&](const Fill& f) { return f.row == r && f.col == c; });
+            if (it == fills.end()) fills.push_back({r, c, {Progress(r, c), 0.0f}});
+            tween = true;
+        }
         row[c] = std::move(value);
         changed = true;
         if (sort == c) {
@@ -677,6 +808,7 @@ void detail::GridBody::Apply(std::span<GridCellUpdate> updates) {
         }
     }
     if (!changed) return;
+    if (tween) Animate();
     // 谓词可以引用其他列，全部写完后再按最终状态统计。
     if (editable) Recount();
     if (reorder) {
@@ -873,11 +1005,25 @@ void DataGrid::OnMouseDown(lg::Point local, uint32_t buttons) {
 void DataGrid::OnMouseMove(lg::Point local, uint32_t buttons) {
     if (body_->resize >= 0 && (buttons & rt::kMouseLeft))
         ColumnWidth(body_->resize, body_->drag_width + local.x - body_->drag_origin);
+    const bool inside = local.y >= 0 && local.y < kHead;
+    const int col = inside ? body_->Col(local.x + body_->scroll.OffsetX()) : -1;
+    if (inside != body_->headHot || col != body_->headCol) {
+        body_->headHot = inside;
+        body_->headCol = col;
+        body_->Wake();
+    }
+}
+void DataGrid::OnMouseLeave() {
+    lg::Control::OnMouseLeave();
+    if (!body_->headHot && body_->headCol < 0) return;
+    body_->headHot = false;
+    body_->headCol = -1;
+    body_->Wake();
 }
 void DataGrid::OnMouseUp(lg::Point local, uint32_t) {
     const int col = body_->head_down;
     body_->head_down = -1;
-    if (body_->resize >= 0) { body_->resize = -1; return; }
+    if (body_->resize >= 0) { body_->resize = -1; body_->Wake(); return; }
     if (local.y < 0 || local.y >= kHead || col < 0 || col != body_->Col(local.x + body_->scroll.OffsetX())) return;
     const auto& spec = body_->cols[col];
     if (spec.kind == GridKind::Check) {

@@ -100,6 +100,7 @@ protected:
     void OnMouseDown(lg::Point local, uint32_t buttons) override;
     void OnMouseMove(lg::Point local, uint32_t buttons) override;
     void OnMouseUp(lg::Point local, uint32_t buttons) override;
+    void OnMouseLeave() override;
     lg::CursorShape CursorAt(lg::Point local) const override;
     bool Focusable() const noexcept override;
     bool OnKey(uint32_t vk) override;
