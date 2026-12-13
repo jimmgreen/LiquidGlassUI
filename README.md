@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="128" height="128" alt="LiquidGlassUI"></p>
+
 # LiquidGlassUI
 
 自带底层的液态玻璃组件库：C++20 · Win32 / DirectComposition / D2D 自定义效果 · 真折射（不是“模糊加描边”）。

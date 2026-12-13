@@ -25,11 +25,18 @@ constexpr float kGap = 7.0f;
 constexpr float kCloseD = 18.0f;     // × 圆直径
 constexpr float kFont = type::kCaption;
 constexpr float kMinW = 96.0f, kMaxW = 220.0f, kSqueezeW = 72.0f;
-constexpr float kSpace = 2.0f;       // 标签间距
+constexpr float kSpace = 6.0f;       // 标签间距：大于标题到右槽的距离，圆点 / × 一眼看出属于哪个标签
+constexpr float kSlotGap = 4.0f;     // 标题 → 右槽（× / 未保存圆点）
+constexpr float kTrail = 8.0f;       // 右槽 → 标签右缘
 constexpr float kAddD = 24.0f;       // + 珠
 constexpr float kAddGap = 8.0f;
 constexpr float kSwell = 0.22f;      // 流动时鼓起
 constexpr float kFuse = 14.0f;       // 水滴与选中玻璃融合半径
+
+// 标签自然宽：左内边距 + 图标 + 标题 + 右槽。
+float TabWidthFor(float natural) {
+    return std::clamp(natural + kPadX + kSlotGap + kCloseD + kTrail, kMinW, kMaxW);
+}
 
 constexpr kit::SpringParam kReflow{22.0f, 0.86f};   // 标签补位
 constexpr kit::SpringParam kFlow{17.0f, 0.62f};     // 选中玻璃流过去（略回弹）
@@ -138,7 +145,7 @@ float DocTabs::AddSlot() const noexcept { return show_add_ ? kAddGap + kAddD + 4
 
 lg::Size DocTabs::Measure(lg::Size available, const lg::Theme&) {
     float w = 0.0f;
-    for (const Tab& t : tabs_) w += std::clamp(t.natural + kPadX * 2.0f + kCloseD + 4.0f, kMinW, kMaxW) + kSpace;
+    for (const Tab& t : tabs_) w += TabWidthFor(t.natural) + kSpace;
     w += AddSlot() + 4.0f;
     // 标签条铺满所在行：关掉标签时只补位，不让整条重新居中（+ 不会从指针下溜走）。
     if (available.w < 1e5f) w = available.w;
@@ -154,13 +161,13 @@ void DocTabs::Layout() {
     const lg::Rect a = AbsoluteBounds();
     const float room = std::max(0.0f, a.w - AddSlot() - 4.0f);
     float want = 0.0f;
-    for (const Tab& t : tabs_) want += std::clamp(t.natural + kPadX * 2.0f + kCloseD + 4.0f, kMinW, kMaxW) + kSpace;
+    for (const Tab& t : tabs_) want += TabWidthFor(t.natural) + kSpace;
     // 放不下：先等分，宽的让给窄的；最窄 kSqueezeW。
     const float share = tabs_.empty() ? 0.0f : room / static_cast<float>(tabs_.size()) - kSpace;
     float x = 2.0f;
     const bool still = MotionScale() <= 0.0f;
     for (Tab& t : tabs_) {
-        float w = std::clamp(t.natural + kPadX * 2.0f + kCloseD + 4.0f, kMinW, kMaxW);
+        float w = TabWidthFor(t.natural);
         if (want > room) w = std::max(kSqueezeW, std::min(w, share));
         t.tx = x;
         t.tw = w;
@@ -188,7 +195,9 @@ lg::Rect DocTabs::TabRect(int i) const {
 
 lg::Rect DocTabs::CloseRect(int i) const {
     const lg::Rect r = TabRect(i);
-    const float cx = r.x + r.w - 6.0f - kCloseD * 0.5f;
+    // 右槽紧跟标题（短标题被 kMinW 撑宽时也不甩到最右、悬在两个标签之间）；挤窄时贴右缘。
+    const float hug = r.x + kPadX + tabs_[static_cast<size_t>(i)].natural + kSlotGap + kCloseD * 0.5f;
+    const float cx = std::min(hug, r.x + r.w - kTrail - kCloseD * 0.5f);
     return CenterRect(cx, r.y + r.h * 0.5f, kCloseD * 0.5f, kCloseD * 0.5f);
 }
 
@@ -414,8 +423,8 @@ void DocTabs::Draw(lg::Painter& painter, const lg::Theme& theme) {
         const lg::Color ink = WithA(p.foreground, (sel ? active_a : idle_a + 0.22f * kit::Saturate(t.hv.x)) * op);
         const float cxv = kit::Saturate(t.cx.x);
         const lg::Rect c = CloseRect(i);
-        // 内容区：× 出现时给它让位（标题被裁）。
-        const float right = r.x + r.w - 6.0f - kCloseD - 4.0f;
+        // 内容区：给右槽让位（挤窄时标题被裁）。
+        const float right = c.x - kSlotGap;
         painter.PushClip({r.x + 2.0f, r.y, std::max(0.0f, right - r.x - 2.0f), r.h});
         float x = r.x + kPadX;
         if (!t.image.Empty()) {
