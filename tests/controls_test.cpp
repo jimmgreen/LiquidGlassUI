@@ -515,6 +515,33 @@ static void TestDatePicker() {
     CHECK(!dp.HasValue() && dp.Text().empty());
 }
 
+static void TestGauge() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 400});
+    // 仪表：Value 夹在范围内、按小数位格式化；只读时不收键；可交互时方向键 / PageUp / Home / End 按步改值并回调。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& g = host.Add<lg::Gauge>();
+    double got = -1.0;
+    int n = 0;
+    g.Range(10.0, 30.0).Step(0.5).Decimals(1).OnChange([&](double v) { got = v; ++n; });
+    g.Value(21.5);
+    tree.Layout();
+    CHECK(g.Value() == 21.5 && g.Text() == L"21.5" && n == 0);
+    g.Value(99.0);
+    CHECK(g.Value() == 30.0);
+    g.Focus();
+    CHECK(!tree.KeyDown(0x27) && g.Value() == 30.0);
+    g.Interactive(true).Value(21.5);
+    g.Focus();
+    CHECK(tree.KeyDown(0x27) && g.Value() == 22.0 && got == 22.0 && n == 1);
+    CHECK(tree.KeyDown(0x21) && g.Value() == 27.0);
+    CHECK(tree.KeyDown(0x24) && g.Value() == 10.0 && g.Text() == L"10.0");
+    CHECK(tree.KeyDown(0x28) && g.Value() == 10.0 && n == 3);
+    CHECK(tree.KeyDown(0x23) && g.Value() == 30.0 && n == 4);
+    CHECK(g.AbsoluteBounds().w > 0.0f && g.AbsoluteBounds().h > 100.0f);
+}
+
 static void TestAutoSuggest() {
     using namespace lg;
     rt::Tree tree;
@@ -761,6 +788,8 @@ int main() {
     TestTeachingTip();
     std::puts("AutoSuggestBox");
     TestAutoSuggest();
+    std::puts("Gauge");
+    TestGauge();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

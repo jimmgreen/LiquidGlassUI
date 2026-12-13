@@ -54,6 +54,7 @@
 #include "Pagination.h"
 #include "Stepper.h"
 #include "Steps.h"
+#include "Gauge.h"
 #include "Avatar.h"
 #include "Chip.h"
 #include "ColorPicker.h"

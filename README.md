@@ -126,6 +126,7 @@ Gallery 默认打开「设计工作台」，使用随明暗主题切换的 Mesh 
 | Slider | ✅ 1:1 | 标题行 13px（数值 neutral-500）；两端图标 Icons(start, end)；拖动时滑钮展开为宽透镜，弯折轨道 |
 | Range Slider | ✅ 新增 | `lg::RangeSlider`：两颗 Slider 白色磨砂药丸拇指（同一组 PressedLens 光学），按住的那颗膨胀成清透透镜，弯折轨道与两拇指之间的强调色填充；两颗是同一种液体——靠近时 smooth-min 融合（半径 = 药丸高 × 0.62），值相等时合成一颗，从合成的那颗拖出时按第一下的方向拉出一滴；不能互相穿过（MinGap）；标题行“低 – 高”+ Unit 后缀；四种尺寸；← → / PageUp PageDown / Home End 作用于当前拇指，↑ ↓ 换拇指 |
 | Rating | ✅ 新增 | `lg::Rating`：一排珠位——空位是淡凹坑 + 细线星，评上的格子凝成琥珀色（#F5A524）实色玻璃珠 + 白色实心星；一根水位弹簧（ω13 ζ0.66）沿珠位走，经过一格时那颗珠从 0.35 倍凝出、到满回弹（每颗 ω16 ζ0.5）；相邻满珠 smooth-min 融出细颈（半径 = 间距 × 1.3），读起来像一串连着的水珠；小数值只读展示时最后一颗只凝到对应大小；悬停预览、再点当前值清零（AllowClear）、AllowHalf、ReadOnly、Count 1–12、三种尺寸；← → Home End |
+| Gauge | ✅ 新增 | `lg::Gauge`：270° 环形凹槽（内沿暗、外沿亮），强调色液体从起点流到当前值——前头（ω19 ζ0.62，带回弹）领先、主体（ω8.5 ζ0.92）跟着，中间一道随距离变细的细流，前头一颗实色玻璃珠（按住 / 跑得快时鼓起）；读数跟着主体滚动，带单位与标签，两端标最小 / 最大值。`Zones` 按值分段着色，越过分界时整段液体在 1.5% 内渐变。`Interactive(true)`：沿环拖动设值（穿过底部缺口不跳端），← → ↑ ↓ / PageUp / PageDown / Home / End、聚焦时滚轮；`Range` / `Step` / `Decimals` / `Unit` / `Label` / `Diameter` / `Thickness` / `AccentColor` / `OnChange`，无障碍为 Slider / ProgressBar 的 Range 模式 |
 | Switch | ✅ | 滑钮穿越时变清透透镜，落位变白 |
 | Checkbox | ✅ | 勾在清透玻璃帽下描画，按下帽膨胀 |
 | Action Button | ✅ | 液滴箭头（隔 0.25h）按下融回按钮 → 转圈 → 勾自己画出、玻璃鼓一下（pulse），文字逐字换；失败液滴分开、显示 ErrorLabel；ResetAfter / Reset()；尺寸 S/M/L；Sweep(from, colors, change) 成功时整页换页 |

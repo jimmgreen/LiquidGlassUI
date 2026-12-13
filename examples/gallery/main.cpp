@@ -1494,6 +1494,43 @@ void PageAutoSuggest(lg::Window&, lg::Column& page) {
     fruit.Width(320.0f);
 }
 
+void PageGauge(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Gauge：环形凹槽里的强调色液体，前头领先、主体跟着，前头一颗实色玻璃珠；读数跟着液体滚动。
+    auto& t = Ex(page, L"Thermostat", L"Drag around the ring, or focus it and use the arrow keys, Page Up/Down, Home and End.").Add<Row>();
+    t.Spacing(28.0f).AlignCross(CrossAlign::Center);
+    auto& th = t.Add<lg::Gauge>();
+    th.Diameter(220.0f).Thickness(16.0f).Range(10.0, 30.0).Step(0.5).Decimals(1).Unit(L"\u00B0C").Label(L"Living room")
+        .AccentColor(Color::Hex(0xF97316)).Interactive(true).Value(21.5);
+    auto& status = t.Add<LiveText>(220.0f);
+    status.SetText(L"Set to 21.5 \u00B0C");
+    LiveText* sp = &status;
+    th.OnChange([sp](double v) {
+        wchar_t b[48];
+        std::swprintf(b, 48, L"Set to %.1f \u00B0C", v);
+        sp->SetText(b);
+    });
+    auto& f = Ex(page, L"Meters", L"Random load pours the liquid; it turns amber, then red, as it crosses each zone.").Add<Column>();
+    f.Spacing(18.0f).AlignCross(CrossAlign::Center);
+    auto& row = f.Add<Row>();
+    row.Spacing(36.0f).AlignCross(CrossAlign::End);
+    auto& cpu = row.Add<lg::Gauge>();
+    cpu.Unit(L"%").Label(L"CPU").Value(42.0);
+    cpu.Zones({{0.0, Color::Hex(0x10B981)}, {60.0, Color::Hex(0xF59E0B)}, {85.0, Color::Hex(0xEF4444)}});
+    auto& mem = row.Add<lg::Gauge>();
+    mem.Diameter(160.0f).Thickness(12.0f).Range(0.0, 32.0).Decimals(1).Unit(L"GB").Label(L"Memory").Value(11.6);
+    auto& bat = row.Add<lg::Gauge>();
+    bat.Diameter(132.0f).Thickness(10.0f).Unit(L"%").AccentColor(Color::Hex(0x059669)).Value(76.0);
+    lg::Gauge* cp = &cpu;
+    lg::Gauge* mp = &mem;
+    f.Add<lg::Button>(L"Random load").Tint(Color::Hex(0x2563EB)).OnClick([cp, mp]() {
+        static unsigned seed = 7u;
+        auto next = [] { seed = seed * 1103515245u + 12345u; return static_cast<double>((seed >> 16) % 1000u) / 1000.0; };
+        cp->Value(5.0 + next() * 93.0);
+        mp->Value(4.0 + next() * 26.0);
+    });
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -3077,6 +3114,7 @@ const PageSpec kPages[] = {
     {nullptr, L"slider", L"Slider", L"A value on a track, with a lens for a thumb.", PageSlider},
     {nullptr, L"range-slider", L"Range Slider", L"A span on a track: two thumbs of the same liquid.", PageRangeSlider},
     {nullptr, L"rating", L"Rating", L"Stars as drops of amber glass that condense as the level rises.", PageRating},
+    {nullptr, L"gauge", L"Gauge", L"A ring of liquid that pours to the value, with a glass bead at its head.", PageGauge},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
     {nullptr, L"time-picker", L"Time Picker", L"A dial where the chosen hour is a drop that flows along the ring.", PageTimePicker},
