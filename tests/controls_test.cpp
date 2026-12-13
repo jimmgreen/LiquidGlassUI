@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <lg/lg.h>
 #include <lg/runtime/Tree.h>
+#include <d2d1.h>
+#include "engine/icons.h"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -320,6 +322,24 @@ static void TestAssets() {
     }
 }
 
+// 图标表（tools/genicons.js 生成）：每个 lg::Icon 都能建出几何，且落在 24×24 视口内（含文件管理器那一组）。
+static void TestIcons() {
+    ID2D1Factory* factory = nullptr;
+    CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory)) && factory);
+    if (!factory) return;
+    for (int i = 1; i < static_cast<int>(lg::Icon::Count); ++i) {
+        ID2D1PathGeometry* geometry = lg::engine::IconGeometry(factory, static_cast<lg::Icon>(i));
+        D2D1_RECT_F b{};
+        const bool ok = geometry && SUCCEEDED(geometry->GetBounds(nullptr, &b)) && b.left >= -0.5f && b.top >= -0.5f &&
+                        b.right <= 24.5f && b.bottom <= 24.5f && (b.right - b.left > 1.0f || b.bottom - b.top > 1.0f);
+        if (!ok) std::fprintf(stderr, "icon %d bounds %.2f %.2f %.2f %.2f\n", i, b.left, b.top, b.right, b.bottom);
+        CHECK(ok);
+    }
+    CHECK(lg::engine::IconStroke(lg::Icon::Computer) == 1.5f && lg::engine::IconStroke(lg::Icon::RestoreBin) == 1.5f);
+    CHECK(lg::engine::IconStroke(lg::Icon::KitSun) == 2.0f);
+    factory->Release();
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     lg::App::Init();
@@ -335,6 +355,8 @@ int main() {
     TestSurfaces();
     std::puts("Editors");
     TestEditors();
+    std::puts("Icons");
+    TestIcons();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

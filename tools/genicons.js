@@ -5,6 +5,13 @@ const names='AlarmClockIcon ArchiveIcon ArrowDown02Icon ArrowLeft02Icon ArrowRig
 // 已在上面列表里的（Home01、Folder01、Search01、Cancel01、Delete02、Copy、Plus、Minus、Check、Text、Pencil、
 // Ellipsis、ChevronDown、Clock01、Download01、LayoutGrid…）直接复用，不重复收录。
 names.push(...'BookOpen01Icon BookOpen02Icon PenTool02Icon Files01Icon CombineIcon HandGripIcon ZoomInAreaIcon ZoomInIcon ZoomOutIcon StickyNote02Icon HighlighterIcon UnderlineIcon StrikethroughIcon SquareIcon CircleIcon ArrowUpRight01Icon LineIcon Image01Icon Stamp01Icon SignatureIcon ColorPickerIcon SidebarLeftIcon Undo02Icon Redo02Icon PrinterIcon FloppyDiskIcon FitToScreenIcon ArrowHorizontalIcon File01Icon PaintBoardIcon Layout2ColumnIcon Layout2RowIcon RotateClockwiseIcon FileAddIcon FileImportIcon FileExportIcon FileZipIcon Scissor01Icon DropletIcon Bookmark02Icon LockPasswordIcon ImageDownloadIcon NotepadTextIcon InformationCircleIcon VolumeHighIcon ComputerSettingsIcon Settings02Icon WindowsNewIcon SquareArrowExpand01Icon Square01Icon ChevronUpIcon ChevronLeftIcon ChevronRightIcon PinIcon ClipboardPasteIcon CloudUploadIcon SecurityCheckIcon Loading03Icon FilterHorizontalIcon DragDropVerticalIcon EyeIcon ViewOffIcon MessageEdit01Icon Sorting01Icon Pdf02Icon Doc02Icon Xls02Icon Ppt02Icon Txt02Icon Alert02Icon SquareLock02Icon SquareUnlock02Icon Sun03Icon SquareArrowShrink01Icon Menu01Icon PauseIcon ArrowReloadHorizontalIcon CheckmarkSquare02Icon HelpCircleIcon Calendar03Icon KeyboardIcon Logout01Icon TextBoldIcon TextItalicIcon TextAlignLeftIcon TextAlignCenterIcon TextAlignRightIcon ArrowVerticalIcon TextFontIcon'.split(' '));
+// Pulse（文件管理器）侧栏 / 工具栏 / 右键菜单用到的图标：同一套 Hugeicons、同一描边 1.5，颜色与玻璃交给控件
+// （IconView Glyph / Tile、按钮透镜）。已有的 Folder01、Image01、Headphones、Tag01、Copy、Scissor01、
+// ClipboardPaste、Delete02、Search01 直接复用。对应：桌面 Computer、此电脑 Laptop、驱动器 HardDrive、
+// 下载 SquareArrowDown02、文档 File02、视频 Video01、收藏 Star、最近 History、回收站 RestoreBin、网络 Globe02、
+// 视觉搜索 CenterFocus、重命名 CursorText、应用 DashboardSquareAdd、工作区 Layout01、
+// 右侧面板 SidebarRight / SidebarRight01（收起）、新建 AddCircle。
+names.push(...'ComputerIcon LaptopIcon HardDriveIcon SquareArrowDown02Icon File02Icon Video01Icon StarIcon HistoryIcon RestoreBinIcon Globe02Icon CenterFocusIcon CursorTextIcon DashboardSquareAddIcon Layout01Icon SidebarRightIcon SidebarRight01Icon AddCircleIcon'.split(' '));
 // 各段在网站上是独立 <path>，首个相对 m 从 (0,0) 起算；拼接后须改成绝对 M。
 const NUM='[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?';
 const abs=d=>d.trim().replace(new RegExp('^m[\\s,]*('+NUM+')[\\s,]*('+NUM+')([\\s,]*)(?=[-+.\\d])?'),(m0,x,y,sp)=>{

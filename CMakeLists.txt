@@ -113,7 +113,6 @@ add_library(liquidglass STATIC
     src/engine/shadow.cpp
     src/engine/glass_host.cpp
     src/engine/icons.cpp
-    src/engine/glass_icons.cpp
     src/engine/typography.cpp
     src/controls/button.cpp
     src/controls/button_group.cpp
@@ -253,18 +252,14 @@ if(LG_BUILD_TESTS)
     add_executable(lg_controls_test tests/controls_test.cpp)
     target_compile_options(lg_controls_test PRIVATE /utf-8 /permissive-)
     target_compile_definitions(lg_controls_test PRIVATE "LG_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/examples/gallery/\"")
-    target_link_libraries(lg_controls_test PRIVATE liquidglass)
+    target_link_libraries(lg_controls_test PRIVATE liquidglass d2d1)
+    target_include_directories(lg_controls_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")   # 图标几何（engine/icons.h）
     # 独立底层：WARP 离屏渲染，读回像素断言（无窗口、无 LUMEN）。
     add_executable(lg_runtime_test tests/runtime_test.cpp)
     target_link_libraries(lg_runtime_test PRIVATE lg_runtime d3d11 dxgi)
     target_include_directories(lg_runtime_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_definitions(lg_runtime_test PRIVATE "LG_TEST_FONT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/examples/gallery/fonts\"")
     target_compile_options(lg_runtime_test PRIVATE /utf-8 /W4 /permissive-)
-
-    # 液态玻璃彩色图标：每个内嵌 SVG 都能被 Direct2D 解析并画出、字形映射、文件夹着色。
-    add_executable(lg_glass_icons_test tests/glass_icons_test.cpp)
-    target_link_libraries(lg_glass_icons_test PRIVATE liquidglass d3d11 dxgi windowscodecs ole32)
-    target_compile_options(lg_glass_icons_test PRIVATE /utf-8 /W4 /permissive-)
 
     # 测试程序本身不链接运行时，确保能真正卸载包含窗口类和 D2D 缓存的 DLL。
     add_library(lg_hosted_probe MODULE tests/hosted_test.cpp)

@@ -416,27 +416,6 @@ private:
     float alpha_;
 };
 
-// 液态玻璃彩色图标（lg::DrawGlassIcon）；tint 只对文件夹生效。
-class GlassIconMark : public lg::ControlOf<GlassIconMark> {
-public:
-    GlassIconMark(lg::GlassIcon icon, float size, lg::Color tint = lg::Color{0.0f, 0.0f, 0.0f, 0.0f})
-        : icon_(icon), size_(size), tint_(tint) {}
-
-protected:
-    lg::Size Measure(lg::Size, const lg::Theme&) override { return {size_, size_}; }
-    void Draw(lg::Painter& painter, const lg::Theme&) override {
-        const lg::Rect& a = AbsoluteBounds();
-        const lg::Rect r{a.x + (a.w - size_) * 0.5f, a.y + (a.h - size_) * 0.5f, size_, size_};
-        if (tint_.a > 0.0f) lg::DrawGlassIcon(painter, icon_, r, tint_);
-        else lg::DrawGlassIcon(painter, icon_, r);
-    }
-
-private:
-    lg::GlassIcon icon_;
-    float size_;
-    lg::Color tint_;
-};
-
 // 竖条（议程卡片里每个事件左边的 w-1 色条）。
 class Bar : public lg::ControlOf<Bar> {
 public:
@@ -1005,45 +984,6 @@ lg::Column& Ex(lg::Column& page, std::wstring_view title, std::wstring_view capt
     frame.Margin(Thickness{0.0f, 8.0f, 0.0f, 0.0f});
     frame.MinSize(Size{0.0f, min_h > 0.0f ? min_h : 160.0f});   // 小演示也给一样的高度，页面节奏整齐
     return frame;
-}
-
-void PageGlassIcons(lg::Window&, lg::Column& page) {
-    using namespace lg;
-    static std::vector<std::wstring> names;   // PageText 的文字须活过页面
-    const int count = static_cast<int>(GlassIcon::Count);
-    if (names.empty())
-        for (int i = 1; i < count; ++i) {
-            const std::string_view n = GlassIconName(static_cast<GlassIcon>(i));
-            names.emplace_back(n.begin(), n.end());
-        }
-    auto& all = Ex(page, L"Set", L"Files, places and commands in full colour: a saturated body under a pane of glass.")
-                    .Add<Column>();
-    all.Spacing(18.0f);
-    Row* row = nullptr;
-    for (int i = 1; i < count; ++i) {
-        if ((i - 1) % 6 == 0) {
-            row = &all.Add<Row>();
-            row->Spacing(8.0f).AlignCross(CrossAlign::Start);
-        }
-        auto& cell = row->Add<Column>();
-        cell.Spacing(6.0f).AlignCross(CrossAlign::Center);
-        cell.MinSize(Size{96.0f, 0.0f}).MaxSize(Size{96.0f, 100000.0f});
-        cell.Add<GlassIconMark>(static_cast<GlassIcon>(i), 40.0f);
-        cell.Add<PageText>(names[static_cast<size_t>(i - 1)], 12.0f, 400, PageText::Tone::Muted);
-    }
-    auto& sizes = Ex(page, L"Sizes", L"16, 20, 24, 32 and 48: the same artwork stays readable in a sidebar row.")
-                      .Add<Column>();
-    sizes.Spacing(14.0f).AlignCross(CrossAlign::Start);
-    for (GlassIcon icon : {GlassIcon::Folder, GlassIcon::Downloads, GlassIcon::Pc, GlassIcon::RecycleBin}) {
-        auto& r = sizes.Add<Row>();
-        r.Spacing(18.0f).AlignCross(CrossAlign::End);
-        for (float s : {16.0f, 20.0f, 24.0f, 32.0f, 48.0f}) r.Add<GlassIconMark>(icon, s);
-    }
-    auto& tints = Ex(page, L"Accent", L"The folder follows the accent colour; other icons keep their own.").Add<Row>();
-    tints.Spacing(18.0f).AlignCross(CrossAlign::Center);
-    tints.Add<GlassIconMark>(GlassIcon::Folder, 48.0f);
-    for (uint32_t hex : {0xFF8A1Fu, 0x34C759u, 0xA25BFFu, 0xFF4F9Au, 0x8A96A8u})
-        tints.Add<GlassIconMark>(GlassIcon::Folder, 48.0f, Color::Hex(hex));
 }
 
 using PageFn = void (*)(lg::Window&, lg::Column&);
@@ -2359,6 +2299,32 @@ void PageIconView(lg::Window&, lg::Column& page) {
     tiles.Add<lg::IconView>(lg::Icon::Files01, 20.0f).Tile(Color::Hex(0x34D399, 0.85f));
     tiles.Add<lg::IconView>(lg::Icon::Combine, 20.0f).Tile(Color::Hex(0xA78BFA, 0.85f));
     tiles.Add<lg::IconView>(lg::Icon::Mail01, 28.0f).Tile(Color::Hex(0x0A84FF, 0.9f), 14.0f);
+    // 文件管理器（Pulse）的一组：侧栏与命令是刻痕图标，位置用着色玻璃瓦片——颜色与玻璃都由控件给。
+    auto& files = Ex(page, L"Files", L"Places and commands of a file manager: etched glyphs, and tinted tiles for places.")
+                      .Add<Column>();
+    files.Spacing(14.0f).AlignCross(CrossAlign::Start);
+    auto& place_glyphs = files.Add<Row>();
+    place_glyphs.Spacing(14.0f).AlignCross(CrossAlign::Center);
+    for (lg::Icon icon : {lg::Icon::Folder01, lg::Icon::Computer, lg::Icon::Laptop, lg::Icon::HardDrive,
+                          lg::Icon::SquareArrowDown02, lg::Icon::File02, lg::Icon::Image01, lg::Icon::Video01,
+                          lg::Icon::Headphones, lg::Icon::Star, lg::Icon::History, lg::Icon::RestoreBin,
+                          lg::Icon::Globe02})
+        place_glyphs.Add<lg::IconView>(icon, 20.0f);
+    auto& command_glyphs = files.Add<Row>();
+    command_glyphs.Spacing(14.0f).AlignCross(CrossAlign::Center);
+    for (lg::Icon icon : {lg::Icon::CenterFocus, lg::Icon::Search01, lg::Icon::Tag01, lg::Icon::Copy, lg::Icon::Scissor01,
+                          lg::Icon::ClipboardPaste, lg::Icon::CursorText, lg::Icon::Delete02, lg::Icon::DashboardSquareAdd,
+                          lg::Icon::Layout01, lg::Icon::SidebarRight, lg::Icon::SidebarRight01, lg::Icon::AddCircle})
+        command_glyphs.Add<lg::IconView>(icon, 20.0f).Tone(lg::LabelTone::Secondary);
+    auto& place_tiles = files.Add<Row>();
+    place_tiles.Spacing(12.0f).AlignCross(CrossAlign::Center);
+    const struct { lg::Icon icon; uint32_t hex; } places[] = {
+        {lg::Icon::Folder01, 0x3B82F6}, {lg::Icon::Computer, 0x22B8F0}, {lg::Icon::Laptop, 0x6470FF},
+        {lg::Icon::HardDrive, 0x14B8A6}, {lg::Icon::SquareArrowDown02, 0x2F8CFF}, {lg::Icon::File02, 0x3B82F6},
+        {lg::Icon::Image01, 0x22C3F0}, {lg::Icon::Video01, 0xA25BFF}, {lg::Icon::Headphones, 0xFF4F9A},
+        {lg::Icon::Star, 0xF59E0B}, {lg::Icon::History, 0x6470FF}, {lg::Icon::RestoreBin, 0x14B8A6},
+        {lg::Icon::Delete02, 0xEF4444}};
+    for (const auto& p : places) place_tiles.Add<lg::IconView>(p.icon, 18.0f).Tile(Color::Hex(p.hex, 0.85f), 9.0f);
     auto& sizes = Ex(page, L"Sizes").Add<Row>();
     sizes.Spacing(18.0f).AlignCross(CrossAlign::Center);
     for (float s : {12.0f, 16.0f, 20.0f, 24.0f, 32.0f}) sizes.Add<lg::IconView>(lg::Icon::Users, s);
@@ -2721,7 +2687,6 @@ const PageSpec kPages[] = {
     {nullptr, L"chip", L"Chip / Tag", L"Small glass labels to filter, tag and remove.", PageChip},
     {L"Content", L"label", L"Label", L"Page text in a tone; when it is cut short, a pane of glass flows out of it with the rest.", PageLabel},
     {nullptr, L"icon-view", L"Icon View", L"A library icon on its own, in a drop of clear glass, or on a tinted glass tile.", PageIconView},
-    {nullptr, L"glass-icons", L"Glass Icons", L"Full-colour liquid-glass icons for files, places and commands.", PageGlassIcons},
     {nullptr, L"list", L"List", L"Rows of things; the selection is a drop of glass that slides between them.", PageList},
     {nullptr, L"tree", L"Tree", L"An outline; children flow out from under their parent.", PageTree},
     {nullptr, L"context-menu", L"Context Menu", L"Right-click: a drop condenses under the pointer and grows into a menu.", PageContextMenu},

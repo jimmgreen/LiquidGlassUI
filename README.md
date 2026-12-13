@@ -15,7 +15,6 @@ build\lg_property_test.exe rem 性质测试：修过的 bug 与隐含不变式�
 build\lg_runtime_test.exe  rem 底层断言（WARP 离屏：控件树、文字、文本框、UIA、应用壳），RUNTIME ALL PASS
 build\lg_hosted_test.exe   rem 外部消息循环、子窗、投递、停钟、UIA 引用、DLL 加载与卸载三轮
 build\lg_controls_test.exe rem 控件交互、焦点、键盘、布局与内存资源
-build\lg_glass_icons_test.exe rem 液态玻璃彩色图标：每个 SVG 由 Direct2D 解析并画出、字形映射、文件夹着色；--dump x.png 输出对照图
 build\lg_gallery.exe       rem 示例（可加 --image 背景.jpg / --motion）
 ```
 
@@ -76,11 +75,10 @@ host.Add<lg::Tabs>().Items({L"Day", L"Week", L"Month"}).OnSelect([](int i) { /*.
 lg::AddFont(L"fonts/Geist-SemiBold.ttf");           // 同时注册给底层文字与透镜下的覆盖层文字
 host.Add<lg::Button>(L"Back").Icon(lg::Icon::ArrowLeft02, /*at_end=*/false);
 lg::DrawIcon(painter, lg::Icon::Moon, rect, color);   // 自绘：Hugeicons（描边 1.5）/ Kit*（描边 2）
-lg::DrawGlassIcon(painter, lg::GlassIcon::Folder, rect, accent);   // 液态玻璃彩色图标（文件夹跟随强调色）
 lg::TextRun label; label.Set(L"Week", lg::type::kCaption, lg::type::kMedium);   // 字号取自阶梯（默认 Geist）
 ```
 
-图标表 `lg::Icon` 与 `src/engine/icons_data.inc` 由 `tools/genicons.js` 从 `@hugeicons/core-free-icons`（MIT）与站点 `Icon.tsx` 生成（含 LumenPDF 用的阅读 / 批注 / 页面 / 合并图标：`Highlighter`、`Underline`、`Strikethrough`、`Square`、`Circle`、`ArrowUpRight01`、`Line`、`StickyNote02`、`Stamp01`、`Signature`、`HandGrip`、`ZoomInArea`、`RotateClockwise`、`FileAdd`、`FileExport`、`Combine`… 共 156 个，宿主应用不必再自绘图标）；示例字体 Geist / Geist Mono / Cal Sans（OFL）在 `examples/gallery/fonts/`。
+图标表 `lg::Icon` 与 `src/engine/icons_data.inc` 由 `tools/genicons.js` 从 `@hugeicons/core-free-icons`（MIT）与站点 `Icon.tsx` 生成（含 LumenPDF 用的阅读 / 批注 / 页面 / 合并图标：`Highlighter`、`Underline`、`Strikethrough`、`Square`、`Circle`、`ArrowUpRight01`、`Line`、`StickyNote02`、`Stamp01`、`Signature`、`HandGrip`、`ZoomInArea`、`RotateClockwise`、`FileAdd`、`FileExport`、`Combine`…；以及文件管理器（Pulse）侧栏 / 工具栏 / 右键菜单用的 `Computer`（桌面）、`Laptop`（此电脑）、`HardDrive`、`SquareArrowDown02`（下载）、`File02`（文档）、`Video01`、`Star`、`History`、`RestoreBin`（回收站）、`Globe02`（网络）、`CenterFocus`、`CursorText`（重命名）、`DashboardSquareAdd`（应用）、`Layout01`（工作区）、`SidebarRight` / `SidebarRight01`、`AddCircle`，与已有的 Folder01、Image01、Headphones、Tag01、Copy、Scissor01、ClipboardPaste、Delete02、Search01 合起来覆盖 Pulse 原来的 26 个彩色图标。共 181 个，均为单色线条，颜色随 Scheme / LabelTone，玻璃形态由 IconView（Glyph / Bead / Tile）与按钮透镜给出，宿主应用不必再自绘图标）；示例字体 Geist / Geist Mono / Cal Sans（OFL）在 `examples/gallery/fonts/`。
 
 自绘控件可直接调用立即模式接口 `lg::PaintGlass(painter, *this, lg::GlassPaint{...})`（形状、材质、融合邻居、透镜下的局部色块）。
 
@@ -158,7 +156,6 @@ Gallery 默认打开「设计工作台」，使用随明暗主题切换的 Mesh 
 | StatusBar | ✅ 新增 | `lg::StatusBar`：浮在页面上的面玻璃胶囊（Dialog / Toast 同一组面玻璃，高 32）；Add(文字, Left/Right, 图标, 回调) 左右两组，相邻项之间一道短刻痕（Divider 暗线 + 高光线）；可点项下一颗清透玻璃珠跟着指针滑动（ω18 ζ0.55）、悬停鼓起、按下进光（GLOW）；Progress(0..1) 底边强调色液线（弹簧长度）+ 头上发光小珠，< 0 淡出；Message(文字, 秒, 图标) 左组下沉淡出、消息从下面浮上来（ω15 ζ0.62），到时换回；UIA StatusBar |
 | WindowFrame | ✅ 新增 | `lg::WindowFrame(window)`：代替窗口自带标题栏（构造时 CaptionVisible(false)，同高 40）；底透明，GlassHost 背景铺到窗口顶；左侧图标 + 标题，失焦淡到 45%；Content() 放应用自己的东西，空白处拖动窗口——框接管窗口的 WM_NCHITTEST，框自身 / Content 空白 / 实现 `CaptionDragSource` 的控件报告的空白（如 DocTabs 标签之外）返回 HTCAPTION，拖动、贴边分屏、拖离最大化、右键系统菜单都走系统；双击最大化 / 还原（尊重 ShowMaximize(false)）；最小化 / 最大化（还原图标随 WM_SIZE 切换）/ 关闭是三颗清透玻璃珠：悬停那颗鼓起 18%（ω17 ζ0.42），smooth-min k 3 → 11 与邻居融出液颈；关闭珠红色（#E5484D）从中心晕开、× 变白；按下进光；OnClose 可取消 |
 | DocTabs | ✅ 新增 | 文档标签条：选中项是一滴清透玻璃（高 30），换选时以 ω17 ζ0.62 流过去、途中鼓起 22%；悬停淡胶囊；选中或悬停露出 ×，× 下小玻璃珠悬停鼓起；未保存显示圆点；关闭留下一滴玻璃收成水滴被吸走（关选中项时与离开的选中玻璃 smooth-min k 14 拉出液颈），其余标签 ω22 弹簧补位；末尾 + 玻璃珠；宽 [96, 220]，挤不下等分到 72；← → Home End、Delete / Ctrl+W、Ctrl+T；OnSelect / OnClose（可取消）/ OnAdd |
-| GlassIcon | ✅ 新增 | 液态玻璃彩色图标 26 个（文件夹、桌面、此电脑、驱动器、下载、文档、图片、视频、音乐、收藏、最近、回收站、网络、标签、复制、剪切、粘贴、重命名、删除、搜索、应用、工作区、面板、新建）：饱和色本体 + 半透明玻璃片（上白下深边缘光、0.75 下移悬浮阴影、镜面高光），浅色深色底通用。源文件 `assets/glass-icons/*.svg`（24×24，只用 Direct2D SVG 子集：无滤镜 / 遮罩 / clipPath / gradientTransform / currentColor），由 `tools/genglassicons.py` 生成并内嵌为 `src/engine/glass_icons_data.inc`。`lg::DrawGlassIcon(painter, icon, rect[, tint], opacity)` 走 `ID2D1DeviceContext5::DrawSvgDocument`，文档按设备 + 图标 + 着色缓存，每帧只改 opacity 与变换，左上角对齐设备像素；不支持 SVG 的设备返回 false 供宿主回退。`Folder` 传强调色时亮 / 中 / 深三档整体换色；`GlassIconForGlyph(L'\xE8B7')` 把 Segoe Fluent 字形映射到对应图标，`GlassIconSvg` 取 SVG 源。gallery「Glass Icons」页 |
 | IconImage | ✅ 新增 | 彩色位图图标（应用 / 文件类型品牌图，区别于单色线条 Icon）：`IconImage::FromIco(bytes)` / `FromIcoResource(id)` 用 WIC 解码 ICO 全部帧；按目标设备像素挑不小于它的最小一帧线性绘制（小尺寸用简化帧，不被大图缩糊）；ID2D1Bitmap 按设备懒建、设备重建自动换新，拷贝共享缓存。`WindowFrame::Icon(IconImage)`（18 DIP）、`DocTabs::Add(title, IconImage)`（16 DIP）、`ListItem::image`（透镜下以 Bitmap 覆盖层一起弯折） |
 | Overlay | ✅ 新增 | 层叠面板：子级默认铺满；`Pin(child, Place, mx, my)` 钉到九宫格（按期望尺寸，离边 margin）；`Reveal(child, bool)` 朝靠的边滑出 22 DIP 并淡出（ω16 ζ0.82，回来 ω15 ζ0.7 略回弹），完全隐藏后不接收指针，居中的只淡入淡出；静止不跑时钟。Stack 即名字层的 Row / Column / StackPanel |
 | Input 变体 | ✅ 补齐 | `Password(true)`：液滴变眼睛（Eye / ViewOff），点一下显示 / 遮住明文，图标横向翻面 0.28 s；`Number(min, max, step, decimals)`：液滴常驻，上半 ▲ 下半 ▼（按下箭头外顶 1.5 DIP，到头变淡且抖一下），只收数字 / 小数点 / 负号（min < 0 时），↑ ↓ 步进，Enter / 失焦夹紧并格式化，非法输入抖一下回到上一个值；`Value()` / `OnValue` |
