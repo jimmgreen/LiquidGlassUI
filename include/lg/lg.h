@@ -39,6 +39,7 @@
 #include "Accordion.h"
 #include "Input.h"
 #include "Search.h"
+#include "AutoSuggestBox.h"
 #include "SlideToConfirm.h"
 #include "DateReel.h"
 #include "Calendar.h"

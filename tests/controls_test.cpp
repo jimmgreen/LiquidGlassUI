@@ -515,6 +515,40 @@ static void TestDatePicker() {
     CHECK(!dp.HasValue() && dp.Text().empty());
 }
 
+static void TestAutoSuggest() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({800, 600});
+    // 自动补全：开头 > 词开头 > 包含；↓ 高亮、Enter 选中补进框里；Esc 收起；没高亮 Enter = OnQuery。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& box = host.Add<lg::AutoSuggestBox>(L"City");
+    box.Items({L"Amsterdam", L"New Amsterdam", L"Rotterdam", L"Berlin"});
+    std::wstring picked, queried;
+    int changes = 0;
+    box.OnPick([&](const lg::Suggestion& s) { picked = s.text; });
+    box.OnQuery([&](const std::wstring& q) { queried = q; });
+    box.OnTextChanged([&](std::wstring_view) { ++changes; });
+    tree.Layout();
+    box.Focus();
+    CHECK(!box.IsOpen());
+    for (wchar_t c : std::wstring(L"am")) tree.Char(c);
+    CHECK(box.IsOpen() && box.ResultCount() == 3);
+    CHECK(box.Result(0).text == L"Amsterdam" && box.Result(1).text == L"New Amsterdam" && box.Result(2).text == L"Rotterdam");
+    CHECK(tree.KeyDown(0x28) && tree.KeyDown(0x28) && box.Highlighted() == 1);
+    CHECK(tree.KeyDown(0x0d) && picked == L"New Amsterdam" && box.Text() == L"New Amsterdam" && !box.IsOpen());
+    CHECK(changes == 3);
+    CHECK(tree.KeyDown(0x28) && box.IsOpen() && box.ResultCount() == 1);
+    CHECK(tree.KeyDown(0x1b) && !box.IsOpen());
+    box.Text(L"");
+    tree.Char(L'z');
+    CHECK(!box.IsOpen() && box.ResultCount() == 0);
+    tree.KeyDown(0x0d);
+    CHECK(queried == L"z");
+    box.EmptyText(L"No matches");
+    tree.Char(L'q');
+    CHECK(box.IsOpen() && box.ResultCount() == 0);
+}
+
 static void TestTeachingTip() {
     using namespace lg;
     rt::Tree tree;
@@ -725,6 +759,8 @@ int main() {
     TestDatePicker();
     std::puts("TeachingTip");
     TestTeachingTip();
+    std::puts("AutoSuggestBox");
+    TestAutoSuggest();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

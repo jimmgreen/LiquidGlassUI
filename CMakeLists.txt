@@ -139,6 +139,7 @@ add_library(liquidglass STATIC
     src/controls/accordion.cpp
     src/controls/input.cpp
     src/controls/search.cpp
+    src/controls/auto_suggest_box.cpp
     src/controls/slide_to_confirm.cpp
     src/controls/date_reel.cpp
     src/controls/calendar.cpp

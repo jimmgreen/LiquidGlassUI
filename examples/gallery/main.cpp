@@ -1464,6 +1464,36 @@ void PageTeachingTip(lg::Window&, lg::Column& page) {
     });
 }
 
+void PageAutoSuggest(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // AutoSuggestBox：打字时磨砂候选面板从输入框下唇涌出，高亮药丸沿行流动，选中后流回。
+    auto& f = Ex(page, L"Cities", L"Type a few letters: the matching part is bold; arrows move the highlight, Enter picks.").Add<Row>();
+    f.Spacing(24.0f).AlignCross(CrossAlign::Start).MinSize(Size{640.0f, 300.0f});
+    auto& box = f.Add<lg::AutoSuggestBox>(L"Search a city");
+    box.Suggestions({
+        {L"Amsterdam", L"Netherlands"}, {L"Antwerp", L"Belgium"},
+        {L"Athens", L"Greece"},         {L"Barcelona", L"Spain"},
+        {L"Berlin", L"Germany"},        {L"Copenhagen", L"Denmark"},
+        {L"Lisbon", L"Portugal"},       {L"London", L"United Kingdom"},
+        {L"Los Angeles", L"United States"}, {L"Madrid", L"Spain"},
+        {L"New Amsterdam", L"Guyana"},  {L"Paris", L"France"},
+        {L"Rotterdam", L"Netherlands"}, {L"San Francisco", L"United States"},
+        {L"Tokyo", L"Japan"},           {L"Utrecht", L"Netherlands"}});
+    box.EmptyText(L"No city matches");
+    box.Width(300.0f);
+    auto& status = f.Add<LiveText>(260.0f);
+    status.SetText(L"Nothing picked yet");
+    LiveText* sp = &status;
+    box.OnPick([sp](const lg::Suggestion& s) { sp->SetText(L"Picked  \u00B7  " + s.text + L", " + s.detail); });
+    box.OnQuery([sp](const std::wstring& q) { sp->SetText(L"Searched  \u00B7  " + q); });
+    auto& g = Ex(page, L"Show all on focus", L"MinChars(0): the list pours out as soon as the field has focus.").Add<Row>();
+    g.MinSize(Size{640.0f, 300.0f});
+    auto& fruit = g.Add<lg::AutoSuggestBox>(L"Pick a fruit", InputSize::Large);
+    fruit.Items({L"Apple", L"Apricot", L"Banana", L"Blueberry", L"Cherry", L"Dragon fruit", L"Grape", L"Kiwi"});
+    fruit.MinChars(0).MaxResults(5);
+    fruit.Width(320.0f);
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -3039,6 +3069,7 @@ const PageSpec kPages[] = {
     {nullptr, L"textarea", L"Textarea", L"Multi-line text that grows with what you write.", PageTextarea},
     {nullptr, L"stepper", L"Stepper", L"Nudge a number up or down; it rolls like an odometer.", PageStepper},
     {nullptr, L"search", L"Search", L"Search across layers; results grow out of the field.", PageSearch},
+    {nullptr, L"auto-suggest", L"Auto Suggest", L"A field whose suggestions pour out of its lower lip.", PageAutoSuggest},
     {nullptr, L"select", L"Select", L"Pick one option from a list that swells out of the trigger.", PageSelect},
     {nullptr, L"checkbox", L"Checkbox", L"A glass cap that swells over the box while pressed.", PageCheckbox},
     {nullptr, L"radio-group", L"Radio Group", L"One choice out of several; the cap slides to it.", PageRadio},
