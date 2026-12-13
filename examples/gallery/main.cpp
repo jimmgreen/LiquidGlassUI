@@ -1333,6 +1333,36 @@ void PageRangeSlider(lg::Window&, lg::Column& page) {
     sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 20.0f, 90.0f).Label(L"Extra large").SizeClass(lg::SliderSize::XLarge);
 }
 
+void PageSplitButton(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // SplitButton：主钮胶囊 + 下拉圆珠，中间捏出一道颈；指针下的那一半单独鼓起。
+    auto& row = Ex(page, L"Basic", L"Hover each half: only that half swells, the neck holds them together. The bead opens a glass menu.").Add<Row>();
+    row.Spacing(20.0f).AlignCross(CrossAlign::Center);
+    auto& save = row.Add<lg::SplitButton>(L"Save", lg::Icon::FloppyDisk);
+    save.OnClick([] { GalleryToast(L"Saved"); });
+    save.AddItem(L"Save as\u2026", [] { GalleryToast(L"Save as\u2026"); });
+    save.AddItem(L"Save a copy", [] { GalleryToast(L"Save a copy"); });
+    save.AddItem(L"");
+    save.AddItem(L"Export as PDF", [] { GalleryToast(L"Export as PDF"); });
+    auto& merge = row.Add<lg::SplitButton>(L"Merge", lg::Icon::GitBranch);
+    merge.Accent(true).Remember(true).OnClick([] { GalleryToast(L"Merge"); });
+    merge.AddItem(L"Merge", [] { GalleryToast(L"Merge"); });
+    merge.AddItem(L"Squash and merge", [] { GalleryToast(L"Squash and merge"); });
+    merge.AddItem(L"Rebase and merge", [] { GalleryToast(L"Rebase and merge"); });
+    auto& more = Ex(page, L"Remember and sizes", L"The picked item becomes the main action; large on the right.").Add<Row>();
+    more.Spacing(20.0f).AlignCross(CrossAlign::Center);
+    auto& share = more.Add<lg::SplitButton>(L"Share", lg::Icon::Share08);
+    share.Remember(true).OnClick([] { GalleryToast(L"Share"); });
+    share.AddItem(L"Share", [] { GalleryToast(L"Share"); }, lg::Icon::Share08);
+    share.AddItem(L"Email", [] { GalleryToast(L"Email"); }, lg::Icon::Mail01);
+    share.AddItem(L"Copy link", [] { GalleryToast(L"Copy link"); }, lg::Icon::Copy);
+    auto& print = more.Add<lg::SplitButton>(L"Print", lg::Icon::Printer);
+    print.Large(true).OnClick([] { GalleryToast(L"Print"); });
+    print.AddItem(L"Print preview", [] { GalleryToast(L"Print preview"); });
+    print.AddItem(L"Page setup\u2026", [] { GalleryToast(L"Page setup"); });
+    more.Add<lg::SplitButton>(L"Disabled").Enabled(false);
+}
+
 void PageRating(lg::Window&, lg::Column& page) {
     using namespace lg;
     // Rating：水位经过一格时凝出一颗琥珀色实色玻璃珠，相邻满珠融出细颈。
@@ -2591,6 +2621,45 @@ void PageSplitter(lg::Window&, lg::Column& page) {
     bottom.Add<lg::Label>(L"3 open \u00B7 12 resolved", lg::TextRole::Caption).Tone(lg::LabelTone::Tertiary);
 }
 
+void PageToolbar(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Toolbar：面玻璃胶囊；工具组是一颗会流动的强调色液珠，打开的开关凝出实色玻璃，相邻的融成一块。
+    auto& f = Ex(page, L"Editor", L"Tools flow as one drop; toggles condense, and neighbours that are both on fuse.", 120.0f);
+    auto& tb = f.Add<lg::Toolbar>();
+    tb.Button(lg::Icon::Undo02, L"", [] { GalleryToast(L"Undo"); }, L"Undo");
+    tb.Button(lg::Icon::Redo02, L"", [] { GalleryToast(L"Redo"); }, L"Redo");
+    tb.Separator();
+    tb.Choice(0, lg::Icon::Hand, L"", true, [] { GalleryToast(L"Hand"); }, L"Hand");
+    tb.Choice(0, lg::Icon::Cursor01, L"", false, [] { GalleryToast(L"Select"); }, L"Select");
+    tb.Choice(0, lg::Icon::Highlighter, L"", false, [] { GalleryToast(L"Highlight"); }, L"Highlight");
+    tb.Choice(0, lg::Icon::PenTool02, L"", false, [] { GalleryToast(L"Draw"); }, L"Draw");
+    tb.Separator();
+    tb.Toggle(lg::Icon::Underline, L"", true, {}, L"Underline");
+    tb.Toggle(lg::Icon::Strikethrough, L"", true, {}, L"Strikethrough");
+    tb.Toggle(lg::Icon::Text, L"", false, {}, L"Text box");
+    tb.Separator();
+    tb.Button(lg::Icon::Share08, L"Share", [] { GalleryToast(L"Share"); });
+    auto& g = Ex(page, L"Overflow", L"When the strip is too narrow, the rest folds into \u2026 and opens as a glass menu.", 120.0f);
+    auto& narrow = g.Add<lg::Toolbar>();
+    narrow.MaxSize(Size{300.0f, 100.0f});
+    narrow.Button(lg::Icon::ZoomIn, L"125%", [] { GalleryToast(L"Zoom"); });
+    narrow.Separator();
+    narrow.Choice(1, lg::Icon::Rows3, L"", true, {}, L"Continuous");
+    narrow.Choice(1, lg::Icon::LayoutGrid, L"", false, {}, L"Grid");
+    narrow.Separator();
+    narrow.Button(lg::Icon::Printer, L"Print", [] { GalleryToast(L"Print"); });
+    narrow.Button(lg::Icon::Download01, L"Download", [] { GalleryToast(L"Download"); });
+    narrow.Toggle(lg::Icon::Moon, L"Night", false, [](bool on) { GalleryToast(on ? L"Night on" : L"Night off"); });
+    auto& c = Ex(page, L"Compact with labels", L"36 DIP tall; text items and a group of two.", 110.0f);
+    auto& cb = c.Add<lg::Toolbar>();
+    cb.Compact(true);
+    cb.Choice(0, lg::Icon::List, L"List", true, {});
+    cb.Choice(0, lg::Icon::LayoutGrid, L"Grid", false, {});
+    cb.Separator();
+    cb.Button(lg::Icon::Plus, L"New", [] { GalleryToast(L"New"); });
+    cb.Button(lg::Icon::Delete02, L"", [] { GalleryToast(L"Delete"); }, L"Delete");
+}
+
 void PageStatusBar(lg::Window&, lg::Column& page) {
     using namespace lg;
     // StatusBar：浮在页面上的面玻璃胶囊；可点项下一颗清透玻璃珠滑动。
@@ -2728,6 +2797,7 @@ const PageSpec kPages[] = {
     {L"Actions", L"button", L"Button", L"A pill of liquid glass: clear or tinted, four sizes, optional icon.", PageButton},
     {nullptr, L"action-button", L"Action Button", L"Runs an async action in place: pending, success or error.", PageActionButton},
     {nullptr, L"button-group", L"Button Group", L"Several actions sharing one piece of glass.", PageButtonGroup},
+    {nullptr, L"split-button", L"Split Button", L"A main action and a menu, one drop pinched in two.", PageSplitButton},
     {L"Inputs", L"input", L"Input", L"A glass text field with label, icons, clear droplet and validation.", PageInput},
     {nullptr, L"textarea", L"Textarea", L"Multi-line text that grows with what you write.", PageTextarea},
     {nullptr, L"stepper", L"Stepper", L"Nudge a number up or down; it rolls like an odometer.", PageStepper},
@@ -2769,6 +2839,7 @@ const PageSpec kPages[] = {
     {nullptr, L"doc-tabs", L"Document Tabs", L"Closable tabs: a drop of glass flows to the selection.", PageDocTabs},
     {nullptr, L"window-frame", L"Window Frame", L"The window's own top edge, in glass.", PageWindowFrame},
     {nullptr, L"splitter", L"Splitter", L"A seam cut into the glass, with the slider's knob as its grip.", PageSplitter},
+    {nullptr, L"toolbar", L"Toolbar", L"A strip of glass for commands, tools and toggles.", PageToolbar},
     {nullptr, L"status-bar", L"Status Bar", L"A floating strip of glass for the state of things.", PageStatusBar},
     {nullptr, L"scroll", L"Scroll", L"A clipped view whose bar is the slider's glass knob.", PageScroll},
     {nullptr, L"divider", L"Divider", L"A groove cut into the glass; with a label it flows into a bead.", PageDivider},

@@ -115,6 +115,7 @@ add_library(liquidglass STATIC
     src/engine/icons.cpp
     src/engine/typography.cpp
     src/controls/button.cpp
+    src/controls/split_button.cpp
     src/controls/button_group.cpp
     src/controls/card.cpp
     src/controls/badge.cpp
@@ -158,6 +159,7 @@ add_library(liquidglass STATIC
     src/controls/tree.cpp
     src/controls/splitter.cpp
     src/controls/status_bar.cpp
+    src/controls/toolbar.cpp
     src/controls/window_frame.cpp
     src/controls/doc_tabs.cpp
     src/controls/icon_image.cpp

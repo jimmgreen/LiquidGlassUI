@@ -441,6 +441,61 @@ static void TestInfoAndRating() {
     CHECK(!tree.KeyDown(0x27) || rate.Value() == 2.5f);
 }
 
+static void TestSplitAndToolbar() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 200});
+    // 分裂按钮：Enter / 点主钮触发主动作；Remember 时选过的项成为主动作。
+    auto& sb = tree.EmplaceRoot<lg::SplitButton>(L"Merge", lg::Icon::GitBranch);
+    int main_hits = 0, squash = 0, last = -1;
+    sb.OnClick([&] { ++main_hits; }).OnPick([&](int i) { last = i; });
+    sb.AddItem(L"Merge");
+    sb.AddItem(L"Squash and merge", [&] { ++squash; });
+    sb.AddItem(L"");
+    sb.AddItem(L"Rebase and merge");
+    sb.Remember(true);
+    tree.Layout();
+    sb.Focus();
+    CHECK(tree.KeyDown(0x0d) && main_hits == 1);
+    const auto b = sb.AbsoluteBounds();
+    const lg::Point mid{b.x + 30.0f, b.y + 18.0f};
+    tree.MouseDown(mid, 1, 1);
+    tree.MouseUp(mid, 0, 1);
+    CHECK(main_hits == 2);
+    sb.Pick(2);   // 分隔线：忽略
+    CHECK(last == -1 && sb.Current() == -1);
+    sb.Pick(1);
+    CHECK(squash == 1 && last == 1 && sb.Current() == 1 && sb.Label() == L"Squash and merge");
+    tree.Layout();
+    sb.Focus();
+    CHECK(tree.KeyDown(0x20) && squash == 2 && main_hits == 2);
+    // 工具条：单选组、开关、命令；窄了收进溢出。
+    auto& tb = tree.EmplaceRoot<lg::Toolbar>();
+    int undo = 0;
+    bool under = false;
+    tb.Button(lg::Icon::Undo02, L"", [&] { ++undo; }, L"Undo");
+    tb.Separator();
+    const int hand = tb.Choice(0, lg::Icon::Hand, L"", true, {}, L"Hand");
+    const int pick = tb.Choice(0, lg::Icon::Cursor01, L"", false, {}, L"Select");
+    tb.Separator();
+    const int u = tb.Toggle(lg::Icon::Underline, L"", false, [&](bool on) { under = on; }, L"Underline");
+    tb.Button(lg::Icon::Share08, L"Share", {});
+    tree.Layout();
+    CHECK(tb.Selected(0) == hand && tb.VisibleCount() == tb.Count());
+    tb.Focus();
+    CHECK(tree.KeyDown(0x24) && tree.KeyDown(0x0d) && undo == 1);
+    CHECK(tree.KeyDown(0x27) && tree.KeyDown(0x27) && tree.KeyDown(0x20) && tb.Selected(0) == pick);
+    CHECK(tree.KeyDown(0x27) && tree.KeyDown(0x0d) && under && tb.IsOn(u));
+    const auto tbb = tb.AbsoluteBounds();
+    const lg::Point first{tbb.x + 4.0f + 18.0f, tbb.y + 22.0f};
+    tree.MouseDown(first, 1, 1);
+    tree.MouseUp(first, 0, 1);
+    CHECK(undo == 2);
+    tree.SetClientSize({150, 200});
+    tree.Layout();
+    CHECK(tb.VisibleCount() < tb.Count() && tb.VisibleCount() >= 1);
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     lg::App::Init();
@@ -462,6 +517,8 @@ int main() {
     TestRangeAndCalendar();
     std::puts("InfoAndRating");
     TestInfoAndRating();
+    std::puts("SplitAndToolbar");
+    TestSplitAndToolbar();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }
