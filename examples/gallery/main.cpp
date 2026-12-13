@@ -1487,6 +1487,32 @@ void PageDateReel(lg::Window& w, lg::Column& page) {
     }
 }
 
+void PageSteps(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Steps：凹槽里的强调色液体从第一步流到当前步，走过的珠位凝成实色玻璃珠。
+    auto& wiz = Ex(page, L"Wizard", L"Next and Back pour the liquid along the groove; reached steps can be clicked.").Add<Column>();
+    wiz.Spacing(20.0f).AlignCross(CrossAlign::Center);
+    auto& steps = wiz.Add<lg::Steps>();
+    steps.Width(640.0f).Clickable(true);
+    steps.Add(L"Account", L"Name and email");
+    steps.Add(L"Workspace", L"Invite your team");
+    steps.Add(L"Billing", L"Choose a plan");
+    steps.Add(L"Done", L"Start working");
+    steps.Current(1);
+    steps.OnChange([](int i) { GalleryToast((L"Step " + std::to_wstring(i + 1)).c_str()); });
+    auto& nav = wiz.Add<Row>();
+    nav.Spacing(10.0f);
+    lg::Steps* sp = &steps;
+    nav.Add<lg::Button>(L"Back").OnClick([sp]() { sp->Prev(); });
+    nav.Add<lg::Button>(L"Next").Tint(Color::Hex(0x2563EB)).OnClick([sp]() { sp->Next(); });
+    auto& more = Ex(page, L"Compact and tinted", L"Titles only; five steps in emerald, three already behind.").Add<Column>();
+    more.Spacing(18.0f).AlignCross(CrossAlign::Start);
+    auto& green = more.Add<lg::Steps>();
+    green.Width(640.0f).AccentColor(Color::Hex(0x059669));
+    for (const wchar_t* t : {L"Cart", L"Address", L"Shipping", L"Payment", L"Review"}) green.Add(t);
+    green.Current(3);
+}
+
 void PageNavigationView(lg::Window&, lg::Column& page) {
     using namespace lg;
     // NavigationView：左侧一整块磨砂玻璃；选中行下垫一块清透凸起玻璃，左缘一滴强调色液珠前头先走、尾巴后到。
@@ -2959,6 +2985,7 @@ const PageSpec kPages[] = {
     {L"Navigation", L"navigation-view", L"Navigation View", L"A pane of glass for the places in an app; the selection flows down its edge.", PageNavigationView},
     {nullptr, L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},
     {nullptr, L"segmented", L"Segmented", L"Options in a track; the choice is a drop of glass.", PageSegmented},
+    {nullptr, L"steps", L"Steps", L"Progress through a flow; liquid pours along a groove from step to step.", PageSteps},
     {nullptr, L"breadcrumb", L"Breadcrumb", L"Where you are; a glass capsule follows the pointer.", PageBreadcrumb},
     {nullptr, L"pagination", L"Pagination", L"Move between pages; the current one turns to glass in motion.", PagePagination},
     {L"Overlays", L"dropdown-menu", L"Dropdown Menu", L"A menu that opens over its trigger.", PageDropdown},

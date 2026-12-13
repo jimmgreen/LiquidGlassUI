@@ -441,6 +441,50 @@ static void TestInfoAndRating() {
     CHECK(!tree.KeyDown(0x27) || rate.Value() == 2.5f);
 }
 
+static void TestSteps() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 200});
+    // 步骤条：Next / Prev 回调；只能点走到过的步；键盘在走到过的步之间移动；不可越界。
+    auto& st = tree.EmplaceRoot<lg::Steps>();
+    st.Width(400.0f);
+    st.Add(L"One", L"a");
+    st.Add(L"Two");
+    st.Add(L"Three");
+    st.Add(L"Four");
+    int got = -1, events = 0;
+    st.OnChange([&](int i) { got = i; ++events; });
+    tree.Layout();
+    CHECK(st.Count() == 4 && st.Current() == 0 && st.AbsoluteBounds().h > 60.0f);
+    st.Next().Next();
+    CHECK(st.Current() == 2 && got == 2 && events == 2);
+    st.Prev();
+    CHECK(st.Current() == 1 && got == 1 && events == 3);
+    const auto b = st.AbsoluteBounds();
+    auto click = [&](int i) {
+        const float col = b.w / 4.0f;   // 根控件被拉满客户区：按实际列宽算珠心
+        const lg::Point p{b.x + col * (i + 0.5f), b.y + 20.0f};
+        tree.MouseDown(p, 1, 1);
+        tree.MouseUp(p, 0, 1);
+    };
+    click(3);   // 不可点：既未走到也未开启 Clickable
+    CHECK(st.Current() == 1 && events == 3);
+    st.Clickable(true);
+    click(3);   // 没走到过
+    CHECK(st.Current() == 1 && events == 3);
+    click(2);   // 走到过
+    CHECK(st.Current() == 2 && got == 2 && events == 4);
+    click(0);
+    CHECK(st.Current() == 0 && got == 0);
+    st.Focus();
+    CHECK(tree.KeyDown(0x23) && st.Current() == 2 && tree.KeyDown(0x27) && st.Current() == 2);
+    CHECK(tree.KeyDown(0x25) && st.Current() == 1 && tree.KeyDown(0x24) && st.Current() == 0);
+    st.Current(3);
+    CHECK(st.Current() == 3 && got == 0);   // Current 不触发回调
+    st.Next();
+    CHECK(st.Current() == 3);               // 不越界
+}
+
 static void TestSplitAndToolbar() {
     using namespace lg;
     rt::Tree tree;
@@ -616,6 +660,8 @@ int main() {
     TestTimeAndCarousel();
     std::puts("NavigationView");
     TestNavigationView();
+    std::puts("Steps");
+    TestSteps();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }
