@@ -1440,6 +1440,25 @@ void PageSlide(lg::Window& w, lg::Column& page) {
     }
 }
 
+void PageTimePicker(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // TimePicker：表盘上的强调色液珠沿圆周流动；选完小时自动换到分钟盘。
+    auto& row = Ex(page, L"Dial", L"Drag around the dial: the drop flows along the ring and stretches when you move fast. Picking the hour turns the face to minutes.", 380.0f).Add<Row>();
+    row.Spacing(28.0f).AlignCross(CrossAlign::Start);
+    auto& tp = row.Add<lg::TimePicker>(9, 41);
+    auto& status = row.Add<LiveText>(200.0f);
+    status.SetText(L"9:41 AM");
+    auto* sp = &status;
+    tp.OnChange([sp](int h, int m) {
+        const int h12 = h % 12 == 0 ? 12 : h % 12;
+        sp->SetText(std::to_wstring(h12) + (m < 10 ? L":0" : L":") + std::to_wstring(m) + (h >= 12 ? L" PM" : L" AM"));
+    });
+    auto& more = Ex(page, L"24-hour, five-minute steps", L"Outer ring 0\u201311, inner ring 12\u201323; the drop changes rings on the same spring.", 380.0f).Add<Row>();
+    more.Spacing(28.0f).AlignCross(CrossAlign::Start);
+    more.Add<lg::TimePicker>(18, 30).HourCycle(24).MinuteStep(5);
+    more.Add<lg::TimePicker>(7, 5).AccentColor(Color::Hex(0x17C964)).Enabled(false);
+}
+
 void PageDateReel(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -1466,6 +1485,48 @@ void PageDateReel(lg::Window& w, lg::Column& page) {
             rp->Value(NineAfter(ahead));
         });
     }
+}
+
+void PageNavigationView(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // NavigationView：左侧一整块磨砂玻璃；选中行下垫一块清透凸起玻璃，左缘一滴强调色液珠前头先走、尾巴后到。
+    auto& f = Ex(page, L"Pane", L"Pick a row: the raised glass glides there and the accent drop flows down the edge. The menu button folds the pane to icons.", 500.0f);
+    auto& row = f.Add<Row>();
+    row.Spacing(24.0f).AlignCross(CrossAlign::Start);
+    auto& nav = row.Add<lg::NavigationView>();
+    nav.Title(L"Atlas").Height(480.0f);
+    nav.Item(lg::Icon::Home01, L"Home");
+    nav.Item(lg::Icon::Search01, L"Explore");
+    const int inbox = nav.Item(lg::Icon::Mail01, L"Inbox");
+    nav.Section(L"Library");
+    nav.Item(lg::Icon::Image01, L"Photos");
+    nav.Item(lg::Icon::Folder01, L"Projects");
+    nav.Item(lg::Icon::Star, L"Favourites");
+    nav.Item(lg::Icon::History, L"Recent");
+    nav.FooterItem(lg::Icon::Users, L"Account");
+    nav.FooterItem(lg::Icon::Settings02, L"Settings");
+    nav.SetBadge(inbox, 3);
+    auto& status = row.Add<LiveText>(320.0f);
+    status.SetText(L"Home  \u00B7  expanded");
+    auto* sp = &status;
+    auto* np = &nav;
+    static const wchar_t* names[] = {L"Home", L"Explore", L"Inbox", L"", L"Photos", L"Projects", L"Favourites", L"Recent", L"Account", L"Settings"};
+    auto show = [sp, np] {
+        const int i = np->Selected();
+        sp->SetText(std::wstring(i >= 0 && i < 10 ? names[i] : L"") + L"  \u00B7  " + (np->IsExpanded() ? L"expanded" : L"collapsed"));
+    };
+    nav.OnSelect([show](int) { show(); });
+    nav.OnToggle([show](bool) { show(); });
+
+    auto& g = Ex(page, L"Rail", L"Collapsed to icons; names come up as tooltips, counts become dots.", 300.0f);
+    auto& rail = g.Add<lg::NavigationView>();
+    rail.Expanded(false).Height(280.0f);
+    rail.Item(lg::Icon::Home01, L"Home");
+    const int bell = rail.Item(lg::Icon::Notification01, L"Alerts");
+    rail.Item(lg::Icon::Calendar03, L"Calendar");
+    rail.Item(lg::Icon::Library, L"Library");
+    rail.FooterItem(lg::Icon::Settings02, L"Settings");
+    rail.SetBadge(bell, 12);
 }
 
 void PageTabs(lg::Window&, lg::Column& page) {
@@ -1884,6 +1945,87 @@ void PageBadge(lg::Window&, lg::Column& page) {
             .Over(tile, Color::Hex(app.tile), 30.0f);
         col.Add<PageText>(app.name, 14.0f, 500);
     }
+}
+
+// 轮播演示用的风景图：程序生成的 BMP（天空渐变 + 三层远近不同的山，越远越淡），色调克制。
+lg::IconImage SceneImage(int kind) {
+    struct Pal { uint32_t sky_top, sky_low, sun, far_, mid, near_; float sun_x, sun_y; };
+    static const Pal pals[4] = {
+        {0x8FA6C4, 0xE6D6CB, 0xF4E7DA, 0x8193AC, 0x5D718C, 0x3B4C64, 0.70f, 0.42f},   // 冰川黎明
+        {0xC2B2A2, 0xEFDCC2, 0xFAEBD2, 0xB39579, 0x8C6E57, 0x5B473A, 0.30f, 0.50f},   // 沙丘傍晚
+        {0xA3B8B0, 0xE2E5D8, 0xF2F1E6, 0x7F978D, 0x5A7268, 0x384C45, 0.55f, 0.36f},   // 松谷
+        {0x222D40, 0x56637B, 0xC9D3E2, 0x3A475C, 0x283244, 0x161D2B, 0.62f, 0.30f},   // 夜湖
+    };
+    const Pal& p = pals[kind & 3];
+    constexpr int W = 800, H = 450;
+    auto ch = [](uint32_t c, int s) { return static_cast<float>((c >> s) & 0xFF); };
+    auto mix = [&](uint32_t a, uint32_t b, float t, int s) { return ch(a, s) + (ch(b, s) - ch(a, s)) * t; };
+    std::vector<std::byte> bmp(54 + W * H * 3);
+    auto put32 = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; ++i) bmp[at + i] = static_cast<std::byte>((v >> (8 * i)) & 0xFF); };
+    bmp[0] = std::byte{'B'};
+    bmp[1] = std::byte{'M'};
+    put32(2, static_cast<uint32_t>(bmp.size()));
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, W);
+    put32(22, H);
+    bmp[26] = std::byte{1};
+    bmp[28] = std::byte{24};
+    const float seed = 1.7f + kind * 2.3f;
+    auto ridge = [&](float x, float base, float amp, float f1, float f2) {
+        return base + amp * (0.6f * std::sin(x * f1 + seed) + 0.3f * std::sin(x * f2 + seed * 1.9f) + 0.1f * std::sin(x * f2 * 3.1f));
+    };
+    for (int y = 0; y < H; ++y) {
+        const float v = static_cast<float>(y) / H;   // 0 顶 → 1 底
+        for (int x = 0; x < W; ++x) {
+            const float u = static_cast<float>(x) / W;
+            float rgb[3];
+            for (int k = 0; k < 3; ++k) rgb[k] = mix(p.sky_top, p.sky_low, std::pow(v, 0.8f), 16 - 8 * k);
+            // 太阳：柔和的光（不是光斑）
+            const float d = std::hypot((u - p.sun_x) * 1.78f, v - p.sun_y);
+            const float glow = std::exp(-d * d * 9.0f) * 0.55f + (d < 0.045f ? 0.45f : 0.45f * std::exp(-(d - 0.045f) * 60.0f));
+            for (int k = 0; k < 3; ++k) rgb[k] += (ch(p.sun, 16 - 8 * k) - rgb[k]) * std::min(1.0f, glow);
+            // 三层山：远 → 近
+            const float layers[3][4] = {{0.58f, 0.06f, 7.0f, 17.0f}, {0.70f, 0.07f, 4.3f, 11.0f}, {0.83f, 0.06f, 2.9f, 8.0f}};
+            const uint32_t cols[3] = {p.far_, p.mid, p.near_};
+            for (int l = 0; l < 3; ++l) {
+                const float top = ridge(u, layers[l][0], layers[l][1], layers[l][2], layers[l][3]);
+                const float cover = std::clamp((v - top) * H + 0.5f, 0.0f, 1.0f);   // 山脊抗锯齿 1 px
+                if (cover <= 0.0f) continue;
+                const float shade = 1.0f - 0.12f * std::min(1.0f, (v - top) * 4.0f);   // 山脚略暗
+                for (int k = 0; k < 3; ++k) rgb[k] += (ch(cols[l], 16 - 8 * k) * shade - rgb[k]) * cover;
+            }
+            const size_t at = 54 + (static_cast<size_t>(H - 1 - y) * W + x) * 3;
+            bmp[at + 0] = static_cast<std::byte>(std::clamp(static_cast<int>(rgb[2]), 0, 255));
+            bmp[at + 1] = static_cast<std::byte>(std::clamp(static_cast<int>(rgb[1]), 0, 255));
+            bmp[at + 2] = static_cast<std::byte>(std::clamp(static_cast<int>(rgb[0]), 0, 255));
+        }
+    }
+    return lg::IconImage::FromMemory(bmp);
+}
+
+void PageCarousel(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Carousel：玻璃浮在图片上；页码里的白色液珠前头先走、尾巴后到。
+    auto& f = Ex(page, L"Gallery", L"Drag or flick the picture, use the glass arrows or the dots. The pager and arrows are real glass over the image.", 320.0f);
+    auto& col = f.Add<Column>();
+    col.Spacing(12.0f).MinSize(Size{640.0f, 0.0f}).MaxSize(Size{640.0f, 100000.0f});
+    auto& c = col.Add<lg::Carousel>();
+    c.Add(SceneImage(0), L"Glacier at dawn", L"Cold light over the ridges.");
+    c.Add(SceneImage(1), L"Dunes, evening", L"Warm sand and long shadows.");
+    c.Add(SceneImage(2), L"Pine valley", L"Mist between the slopes.");
+    c.Add(SceneImage(3), L"Night lake", L"The moon over still water.");
+    auto& status = col.Add<LiveText>(400.0f);
+    status.SetText(L"1 / 4  Glacier at dawn");
+    auto* sp = &status;
+    static const wchar_t* names[4] = {L"Glacier at dawn", L"Dunes, evening", L"Pine valley", L"Night lake"};
+    c.OnChange([sp](int i) { sp->SetText(std::to_wstring(i + 1) + L" / 4  " + names[i & 3]); });
+    auto& g = Ex(page, L"Compact", L"Shorter frame, pictures only.", 220.0f);
+    auto& mini = g.Add<lg::Carousel>();
+    mini.Height(200.0f).CornerRadius(18.0f).MinSize(Size{420.0f, 0.0f}).MaxSize(Size{420.0f, 1000.0f});
+    mini.Add(SceneImage(2));
+    mini.Add(SceneImage(0));
+    mini.Add(SceneImage(3));
 }
 
 void PageCard(lg::Window&, lg::Column& page) {
@@ -2811,9 +2953,11 @@ const PageSpec kPages[] = {
     {nullptr, L"rating", L"Rating", L"Stars as drops of amber glass that condense as the level rises.", PageRating},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
+    {nullptr, L"time-picker", L"Time Picker", L"A dial where the chosen hour is a drop that flows along the ring.", PageTimePicker},
     {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
     {nullptr, L"color-picker", L"Color Picker", L"A tinted bead; the panel flows out of it and back.", PageColorPicker},
-    {L"Navigation", L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},
+    {L"Navigation", L"navigation-view", L"Navigation View", L"A pane of glass for the places in an app; the selection flows down its edge.", PageNavigationView},
+    {nullptr, L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},
     {nullptr, L"segmented", L"Segmented", L"Options in a track; the choice is a drop of glass.", PageSegmented},
     {nullptr, L"breadcrumb", L"Breadcrumb", L"Where you are; a glass capsule follows the pointer.", PageBreadcrumb},
     {nullptr, L"pagination", L"Pagination", L"Move between pages; the current one turns to glass in motion.", PagePagination},
@@ -2827,6 +2971,7 @@ const PageSpec kPages[] = {
     {nullptr, L"progress", L"Progress & Spinner", L"Show that work is happening, with or without a known end.", PageProgress},
     {L"Display", L"badge", L"Badge", L"A small running label stuck to the corner of things.", PageBadge},
     {nullptr, L"card", L"Card", L"A live glass surface over moving content.", PageCard},
+    {nullptr, L"carousel", L"Carousel", L"Pictures in a rounded frame with glass floating over them.", PageCarousel},
     {nullptr, L"accordion", L"Accordion", L"Sections that open and close in place.", PageAccordion},
     {nullptr, L"avatar", L"Avatar", L"People as glass beads, alone or in a fused group.", PageAvatar},
     {nullptr, L"chip", L"Chip / Tag", L"Small glass labels to filter, tag and remove.", PageChip},

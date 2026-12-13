@@ -496,6 +496,99 @@ static void TestSplitAndToolbar() {
     CHECK(tb.VisibleCount() < tb.Count() && tb.VisibleCount() >= 1);
 }
 
+static void TestTimeAndCarousel() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 400});
+    // 表盘：键盘调值、换组、上下午；点表盘 3 点钟位置选 3 点并自动换到分钟。
+    auto& tp = tree.EmplaceRoot<lg::TimePicker>(9, 41);
+    int got_h = -1, got_m = -1;
+    tp.OnChange([&](int h, int m) { got_h = h; got_m = m; });
+    tree.Layout();
+    tp.Focus();
+    CHECK(tree.KeyDown(0x26) && got_h == 10 && tp.Minute() == 41);
+    CHECK(tree.KeyDown(0x50) && tp.Hour() == 22 && tree.KeyDown(0x41) && tp.Hour() == 10);
+    CHECK(tree.KeyDown(0x27) && tp.EditingMinutes() && tree.KeyDown(0x28) && got_m == 40);
+    CHECK(tree.KeyDown(0x25) && !tp.EditingMinutes());
+    const auto b = tp.AbsoluteBounds();
+    const lg::Point three{b.x + 148.0f + 96.0f, b.y + 212.0f};
+    tree.MouseDown(three, 1, 1);
+    tree.MouseUp(three, 0, 1);
+    CHECK(tp.Hour() == 3 && tp.EditingMinutes());
+    const lg::Point half{b.x + 148.0f, b.y + 212.0f + 96.0f};   // 分钟盘 6 点钟 = 30 分
+    tree.MouseDown(half, 1, 1);
+    tree.MouseUp(half, 0, 1);
+    CHECK(tp.Minute() == 30 && tp.Hour() == 3);
+    tp.HourCycle(24).EditMinutes(false);
+    tree.Layout();
+    const lg::Point inner{b.x + 148.0f + 60.0f, b.y + 212.0f};   // 24 小时内圈 3 点钟 = 15 点
+    tree.MouseDown(inner, 1, 1);
+    tree.MouseUp(inner, 0, 1);
+    CHECK(tp.Hour() == 15);
+    // 轮播：键盘、箭头、点。
+    auto& car = tree.EmplaceRoot<lg::Carousel>();
+    int idx = -1;
+    car.Add(lg::IconImage(), L"A");
+    car.OnChange([&](int i) { idx = i; });
+    car.Add(lg::IconImage(), L"B");
+    car.Add(lg::IconImage(), L"C");
+    car.Add(lg::IconImage(), L"D");
+    tree.Layout();
+    car.Focus();
+    CHECK(tree.KeyDown(0x27) && idx == 1 && tree.KeyDown(0x23) && car.Index() == 3 && tree.KeyDown(0x24) && car.Index() == 0);
+    const auto cb = car.AbsoluteBounds();
+    const lg::Point next{cb.Right() - 34.0f, cb.y + 140.0f};
+    tree.MouseDown(next, 1, 1);
+    tree.MouseUp(next, 0, 1);
+    CHECK(car.Index() == 1 && idx == 1);
+    const lg::Point dot3{cb.x + cb.w * 0.5f + 21.0f, cb.y + 258.0f};
+    tree.MouseDown(dot3, 1, 1);
+    tree.MouseUp(dot3, 0, 1);
+    CHECK(car.Index() == 3 && idx == 3);
+}
+
+static void TestNavigationView() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 600});
+    auto& nav = tree.EmplaceRoot<lg::NavigationView>();
+    int got = -1, toggles = 0;
+    nav.Title(L"T").Height(480.0f);
+    nav.Item(lg::Icon::Home01, L"Home");
+    nav.Item(lg::Icon::Search01, L"Explore");
+    nav.Section(L"Library");
+    nav.Item(lg::Icon::Image01, L"Photos");
+    const int settings = nav.FooterItem(lg::Icon::Settings02, L"Settings");
+    nav.OnSelect([&](int i) { got = i; });
+    nav.OnToggle([&](bool) { ++toggles; });
+    tree.Layout();
+    CHECK(nav.Selected() == 0 && settings == 4);
+    const auto b = nav.AbsoluteBounds();
+    CHECK(b.h >= 480.0f && b.w >= 56.0f);
+    nav.Focus();
+    // ↓ 跳过小标题；End 到底部项；Home 回来
+    CHECK(tree.KeyDown(0x28) && got == 1 && tree.KeyDown(0x28) && got == 3);
+    CHECK(tree.KeyDown(0x23) && got == settings && tree.KeyDown(0x24) && got == 0);
+    // 点第二行（顶栏 8 + 40 + 8，行高 40 + 2）
+    const lg::Point explore{b.x + 100.0f, b.y + 56.0f + 42.0f + 20.0f};
+    tree.MouseDown(explore, 1, 1);
+    tree.MouseUp(explore, 0, 1);
+    CHECK(got == 1 && nav.Selected() == 1);
+    // 底部项钉在底部
+    const lg::Point foot{b.x + 100.0f, b.Bottom() - 8.0f - 20.0f};
+    tree.MouseDown(foot, 1, 1);
+    tree.MouseUp(foot, 0, 1);
+    CHECK(got == settings);
+    // 汉堡钮：收起 / → 展开
+    const lg::Point burger{b.x + 28.0f, b.y + 28.0f};
+    tree.MouseDown(burger, 1, 1);
+    tree.MouseUp(burger, 0, 1);
+    CHECK(!nav.IsExpanded() && toggles == 1);
+    CHECK(tree.KeyDown(0x27) && nav.IsExpanded() && toggles == 2);
+    nav.Select(2);
+    CHECK(nav.Selected() == settings);   // 小标题不可选：选中不变
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     lg::App::Init();
@@ -519,6 +612,10 @@ int main() {
     TestInfoAndRating();
     std::puts("SplitAndToolbar");
     TestSplitAndToolbar();
+    std::puts("TimeAndCarousel");
+    TestTimeAndCarousel();
+    std::puts("NavigationView");
+    TestNavigationView();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

@@ -118,6 +118,7 @@ add_library(liquidglass STATIC
     src/controls/split_button.cpp
     src/controls/button_group.cpp
     src/controls/card.cpp
+    src/controls/carousel.cpp
     src/controls/badge.cpp
     src/controls/switch.cpp
     src/controls/checkbox.cpp
@@ -130,6 +131,7 @@ add_library(liquidglass STATIC
     src/controls/dropdown_menu.cpp
     src/controls/popover.cpp
     src/controls/menu.cpp
+    src/controls/navigation_view.cpp
     src/controls/action_button.cpp
     src/controls/dialog.cpp
     src/controls/toast.cpp
@@ -140,6 +142,7 @@ add_library(liquidglass STATIC
     src/controls/slide_to_confirm.cpp
     src/controls/date_reel.cpp
     src/controls/calendar.cpp
+    src/controls/time_picker.cpp
     src/controls/radio_group.cpp
     src/controls/progress.cpp
     src/controls/tooltip.cpp
