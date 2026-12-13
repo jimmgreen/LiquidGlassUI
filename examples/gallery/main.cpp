@@ -1531,6 +1531,50 @@ void PageGauge(lg::Window&, lg::Column& page) {
     });
 }
 
+void PageTimeline(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Timeline：竖凹槽里的强调色液体流到当前节点；可选择时选中的玻璃药丸沿行流动。
+    auto& row = Ex(page, L"Order and activity", L"Advance pours the liquid down to the next stop. Click an event, or focus it and use the arrow keys.").Add<Row>();
+    row.Spacing(40.0f).AlignCross(CrossAlign::Start);
+    auto& left = row.Add<Column>();
+    left.Spacing(14.0f);
+    auto& order = left.Add<lg::Timeline>();
+    order.Width(380.0f);
+    order.Add(L"Order placed", L"Dec 1, 09:12", L"Paid with Visa ending 4242");
+    order.Add(L"Packed", L"Dec 1, 15:40", L"Amsterdam warehouse");
+    order.Add(L"Shipped", L"Dec 2, 08:05", L"PostNL 3S4419027");
+    order.Add(L"Out for delivery", L"Dec 3", L"Expected 10:00 - 12:00");
+    order.Add(L"Delivered", L"", L"Leave at the front door");
+    order.Current(2);
+    auto& btns = left.Add<Row>();
+    btns.Spacing(10.0f);
+    lg::Timeline* op = &order;
+    btns.Add<lg::Button>(L"Back").OnClick([op]() { op->Retreat(); });
+    btns.Add<lg::Button>(L"Advance").Tint(Color::Hex(0x2563EB)).OnClick([op]() { op->Advance(); });
+
+    auto& right = row.Add<Column>();
+    right.Spacing(14.0f);
+    auto& log = right.Add<lg::Timeline>();
+    log.Width(380.0f).Selectable(true).AccentColor(Color::Hex(0x7C3AED));
+    log.Add(L"Repository created", L"09:02", L"jimmgreen/LiquidGlassUI");
+    log.Add(L"Build passed", L"09:20", L"617 checks, 0 failures", Color::Hex(0x10B981));
+    log.Add(L"Deploy failed", L"10:47", L"Health check timed out", Color::Hex(0xEF4444));
+    log.Add(L"Hotfix merged", L"11:05", L"Raise the probe timeout to 30 s");
+    log.Add(L"Deployed v0.6", L"11:31", L"Rolled out to 100%", Color::Hex(0x10B981));
+    log.Add(L"Release notes", L"", L"Drafting");
+    log.Current(5);
+    auto& detail = right.Add<LiveText>(380.0f);
+    detail.SetText(L"Nothing selected");
+    LiveText* dp = &detail;
+    lg::Timeline* lp = &log;
+    log.OnSelect([dp, lp](int i) {
+        static const wchar_t* names[] = {L"Repository created", L"Build passed", L"Deploy failed", L"Hotfix merged",
+                                         L"Deployed v0.6", L"Release notes"};
+        (void)lp;
+        dp->SetText(std::wstring(L"Selected: ") + names[i]);
+    });
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -3115,6 +3159,7 @@ const PageSpec kPages[] = {
     {nullptr, L"range-slider", L"Range Slider", L"A span on a track: two thumbs of the same liquid.", PageRangeSlider},
     {nullptr, L"rating", L"Rating", L"Stars as drops of amber glass that condense as the level rises.", PageRating},
     {nullptr, L"gauge", L"Gauge", L"A ring of liquid that pours to the value, with a glass bead at its head.", PageGauge},
+    {nullptr, L"timeline", L"Timeline", L"Liquid pours down a groove to the current stop; a glass pill glides to the selection.", PageTimeline},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
     {nullptr, L"time-picker", L"Time Picker", L"A dial where the chosen hour is a drop that flows along the ring.", PageTimePicker},

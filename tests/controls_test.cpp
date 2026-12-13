@@ -542,6 +542,40 @@ static void TestGauge() {
     CHECK(g.AbsoluteBounds().w > 0.0f && g.AbsoluteBounds().h > 100.0f);
 }
 
+static void TestTimeline() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 500});
+    // 时间线：Add 返回序号；Current 夹在 0..Count；不可选时不收键；可选时 ↓ ↑ Home End 移动选中并回调。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& t = host.Add<lg::Timeline>();
+    CHECK(t.Add(L"A", L"09:00", L"first") == 0);
+    t.Add(L"B", L"10:00");
+    t.Add(L"C", L"", L"third");
+    t.Add(L"D");
+    int got = -2, n = 0;
+    t.OnSelect([&](int i) { got = i; ++n; });
+    t.Current(2);
+    tree.Layout();
+    CHECK(t.Current() == 2 && t.Count() == 4 && t.Selected() == -1);
+    CHECK(std::fabs(t.AbsoluteBounds().h - 204.0f) < 0.01f);   // 60 + 42 + 60 + 42（有说明的行高 60）
+    t.Current(99);
+    CHECK(t.Current() == 4);
+    t.Retreat().Retreat();
+    CHECK(t.Current() == 2);
+    t.Focus();
+    CHECK(!tree.KeyDown(0x28) && t.Selected() == -1);
+    t.Selectable(true);
+    t.Focus();
+    CHECK(tree.KeyDown(0x28) && t.Selected() == 0 && got == 0 && n == 1);
+    CHECK(tree.KeyDown(0x28) && t.Selected() == 1 && got == 1);
+    CHECK(tree.KeyDown(0x23) && t.Selected() == 3);
+    CHECK(tree.KeyDown(0x28) && t.Selected() == 3 && n == 3);
+    CHECK(tree.KeyDown(0x24) && t.Selected() == 0 && n == 4);
+    t.Select(2);
+    CHECK(t.Selected() == 2 && n == 4);
+}
+
 static void TestAutoSuggest() {
     using namespace lg;
     rt::Tree tree;
@@ -790,6 +824,8 @@ int main() {
     TestAutoSuggest();
     std::puts("Gauge");
     TestGauge();
+    std::puts("Timeline");
+    TestTimeline();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

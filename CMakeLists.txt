@@ -155,6 +155,7 @@ add_library(liquidglass STATIC
     src/controls/stepper.cpp
     src/controls/steps.cpp
     src/controls/gauge.cpp
+    src/controls/timeline.cpp
     src/controls/avatar.cpp
     src/controls/chip.cpp
     src/controls/color_picker.cpp
