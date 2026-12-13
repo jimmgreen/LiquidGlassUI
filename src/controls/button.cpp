@@ -68,7 +68,7 @@ Button& Button::Selected(bool selected, lg::Color tint) {
 
 float Button::PresenceTarget() const noexcept {
     if (!quiet_) return 1.0f;
-    return selected_ || pressed_ || (hovered_ && Enabled()) ? 1.0f : 0.0f;
+    return selected_ || pressed_ || (hovered_ && CanInteract()) ? 1.0f : 0.0f;
 }
 
 lg::Material Button::DrawMaterial() const {
@@ -137,7 +137,7 @@ lg::Color Button::InkColor(const lg::Theme& theme) const {
         }
     }
     if (quiet_ && ink_.a <= 0.0f && chosen_.x <= 0.5f) c.a *= 0.86f;   // 安静钮静止时略收一点
-    if (!Enabled()) c.a *= 0.4f;   // disabled:opacity-40
+    if (!CanInteract()) c.a *= 0.52f;
     return c;
 }
 
@@ -160,7 +160,7 @@ bool Button::TickMotion(float dt) {
     bool moving = GlassOf::TickMotion(dt);
     const float max_scale = 1.0f + 2.0f * kit::kMaxGrowPx / std::max(absolute_.w, 1.0f);
     const float target = pressed_ ? std::min(kit::kPressScale, max_scale)
-                                  : (hovered_ && Enabled() ? std::min(kit::kHoverScale, max_scale) : 1.0f);
+                                  : (hovered_ && CanInteract() ? std::min(kit::kHoverScale, max_scale) : 1.0f);
     const float presence = PresenceTarget();
     const float chosen = selected_ ? 1.0f : 0.0f;
     if (MotionScale() <= 0.0f) {
@@ -222,7 +222,7 @@ void Button::Draw(lg::Painter& painter, const lg::Theme& theme) {
         g.press = press_.x;
         g.dark = dark;
         g.surface = Surface(theme);
-        g.alpha = (Enabled() ? 1.0f : 0.4f) * std::min(1.0f, shown);
+        g.alpha = (CanInteract() ? 1.0f : 0.4f) * std::min(1.0f, shown);
         g.smooth_k = kit::CohesionSoftness(absolute_.h);
         FillLight(g, r, dark);
         PaintGlass(painter, *this, g);
@@ -240,7 +240,7 @@ void Button::Draw(lg::Painter& painter, const lg::Theme& theme) {
 }
 
 void Button::OnMouseDown(lg::Point local, uint32_t) {
-    if (!Enabled()) return;
+    if (!CanInteract()) return;
     pointer_ = local;
     down_at_ = {local.x - absolute_.w * 0.5f, local.y - absolute_.h * 0.5f};
     BeginPress(local, absolute_, true);
@@ -259,14 +259,14 @@ void Button::OnMouseUp(lg::Point local, uint32_t) {
 
 bool Button::OnKey(uint32_t vk) {
     if (vk == kVkReturn || vk == kVkSpace) {
-        if (Enabled()) Flash({0.0f, 0.0f}, absolute_, false);
+        if (CanInteract()) Flash({0.0f, 0.0f}, absolute_, false);
         return AutomationInvoke();
     }
     return false;
 }
 
 bool Button::AutomationInvoke() {
-    if (!Enabled()) return false;
+    if (!CanInteract()) return false;
     if (click_) click_();
     return true;
 }

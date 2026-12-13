@@ -1,9 +1,11 @@
 // text.cpp —— lg::rt 文字：字体集合、按角色的格式缓存、单行 / 多行绘制与测量、TextLayout 段落。
 #include "lg/runtime/Text.h"
+#include "hosted.h"
 #include "lg/runtime/Painter.h"
 
 #include <d2d1_3.h>
 #include <dwrite_3.h>
+#include "embedded_fonts.h"
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -27,6 +29,18 @@ D2D1_COLOR_F ToD2D(Color c) noexcept { return D2D1::ColorF(c.r, c.g, c.b, c.a); 
 // ---- 字体状态（进程单例，UI 线程） ----
 struct FontState {
     ComPtr<IDWriteFactory5> factory;
+    struct MemoryFont {
+        std::vector<std::byte> bytes;
+        ComPtr<IDWriteFontFile> file;
+        std::wstring family;
+    };
+    std::vector<MemoryFont> memory;
+    ComPtr<IDWriteInMemoryFontFileLoader> loader;
+    ~FontState() {
+        collection.Reset();
+        memory.clear();
+        if (loader) factory->UnregisterFontFileLoader(loader.Get());
+    }
     std::vector<std::wstring> files;
     std::wstring default_family;
     uint32_t generation = 1;         // 文件 / 默认族变化 +1：格式与布局缓存据此失效
@@ -37,7 +51,8 @@ struct FontState {
 };
 
 FontState& State() {
-    static FontState s;
+    static detail::UiCache<FontState> storage;
+    auto& s = storage.Get();
     if (!s.factory) {
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
                             reinterpret_cast<IUnknown**>(s.factory.GetAddressOf()));
@@ -73,6 +88,7 @@ IDWriteFontCollection1* Collection() {
     ComPtr<IDWriteFontSet> system, set;
     if (SUCCEEDED(s.factory->CreateFontSetBuilder(&builder)) && SUCCEEDED(s.factory->GetSystemFontSet(&system))) {
         builder->AddFontSet(system.Get());
+        AppendEmbeddedFonts(*builder.Get());
         for (const std::wstring& path : s.files) {
             ComPtr<IDWriteFontFile> file;
             if (SUCCEEDED(s.factory->CreateFontFileReference(path.c_str(), nullptr, &file))) builder->AddFontFile(file.Get());
@@ -89,15 +105,14 @@ IDWriteFontCollection1* Collection() {
     return s.collection.Get();
 }
 
-std::wstring FamilyNameOf(const std::wstring& path) {
+std::wstring FamilyNameOf(IDWriteFontFile* file) {
     FontState& s = State();
     if (!s.factory) return {};
     ComPtr<IDWriteFontSetBuilder1> builder;
-    ComPtr<IDWriteFontFile> file;
     ComPtr<IDWriteFontSet> set;
     ComPtr<IDWriteFontCollection1> c1;
-    if (FAILED(s.factory->CreateFontSetBuilder(&builder)) || FAILED(s.factory->CreateFontFileReference(path.c_str(), nullptr, &file)) ||
-        FAILED(builder->AddFontFile(file.Get())) || FAILED(builder->CreateFontSet(&set)) ||
+    if (FAILED(s.factory->CreateFontSetBuilder(&builder)) ||
+        FAILED(builder->AddFontFile(file)) || FAILED(builder->CreateFontSet(&set)) ||
         FAILED(s.factory->CreateFontCollectionFromFontSet(set.Get(), &c1)) || c1->GetFontFamilyCount() == 0)
         return {};
     ComPtr<IDWriteFontFamily1> fam;
@@ -136,8 +151,8 @@ struct FormatCache {
     std::unordered_map<IDWriteTextFormat*, ComPtr<IDWriteInlineObject>> ellipsis;
 };
 FormatCache& Formats() {
-    static FormatCache c;
-    return c;
+    static detail::UiCache<FormatCache> storage;
+    return storage.Get();
 }
 
 IDWriteTextFormat* Format(const std::wstring& family, float size, uint16_t weight, bool italic) {
@@ -231,7 +246,8 @@ struct TextBrush {
     ComPtr<ID2D1SolidColorBrush> brush;
 };
 ID2D1SolidColorBrush* Brush(ID2D1DeviceContext2* dc, Color c) {
-    static TextBrush cache;
+    static detail::UiCache<TextBrush> storage;
+    auto& cache = storage.Get();
     if (cache.dc.Get() != dc || !cache.brush) {
         cache.dc = dc;
         cache.brush.Reset();
@@ -250,13 +266,41 @@ float Snap(float v, float scale) noexcept { return std::round(v * scale) / scale
 
 std::wstring AddFont(std::wstring_view path) {
     const std::wstring p(path);
-    std::wstring family = FamilyNameOf(p);
-    if (family.empty()) return {};
     FontState& s = State();
+    ComPtr<IDWriteFontFile> file;
+    if (!s.factory || FAILED(s.factory->CreateFontFileReference(p.c_str(), nullptr, &file))) return {};
+    std::wstring family = FamilyNameOf(file.Get());
+    if (family.empty()) return {};
     if (std::find(s.files.begin(), s.files.end(), p) == s.files.end()) {
         s.files.push_back(p);
         ++s.generation;
     }
+    return family;
+}
+
+void AppendEmbeddedFonts(IDWriteFontSetBuilder1& builder) {
+    for (const auto& m : State().memory) builder.AddFontFile(m.file.Get());
+}
+
+std::wstring AddFont(std::span<const std::byte> bytes) {
+    auto& s = State();
+    if (!s.factory || bytes.empty() || bytes.size() > UINT32_MAX) return {};
+    for (const auto& entry : s.memory)
+        if (std::equal(bytes.begin(), bytes.end(), entry.bytes.begin(), entry.bytes.end())) return entry.family;
+    if (!s.loader) {
+        ComPtr<IDWriteInMemoryFontFileLoader> loader;
+        if (FAILED(s.factory->CreateInMemoryFontFileLoader(&loader)) ||
+            FAILED(s.factory->RegisterFontFileLoader(loader.Get()))) return {};
+        s.loader = std::move(loader);
+    }
+    // DWrite 自持资源副本。保留原字节用于精确去重，避免相同字体在重复开窗时持续注册。
+    ComPtr<IDWriteFontFile> file;
+    if (FAILED(s.loader->CreateInMemoryFontFileReference(s.factory.Get(), bytes.data(),
+            static_cast<UINT32>(bytes.size()), nullptr, &file))) return {};
+    auto family = FamilyNameOf(file.Get());
+    if (family.empty()) return {};
+    s.memory.push_back({{bytes.begin(), bytes.end()}, std::move(file), family});
+    ++s.generation;
     return family;
 }
 
@@ -554,7 +598,8 @@ void TextLayout::Draw(Painter& painter, Point origin, Color foreground, Color, s
 namespace {
 TextLayout& SingleLine(std::wstring_view text, TextRole role) {
     // 同一文本连续查询（移动光标、拖选）复用排版：按文本 + 角色 + 字体族缓存最近一次。
-    static TextLayout layout;
+    static detail::UiCache<TextLayout> storage;
+    auto& layout = storage.Get();
     static std::wstring last_text;
     static TextTypography last_typo;
     TextTypography typo = RoleTypography(role);

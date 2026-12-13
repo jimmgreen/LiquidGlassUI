@@ -5,9 +5,11 @@
 #include "engine/icons.h"
 #include "engine/typography.h"
 #include "lg/Window.h"
+#include "runtime/hosted.h"
 #include <d2d1_3.h>
 #include <d2d1effects.h>
 #include <dwrite_3.h>
+#include "runtime/embedded_fonts.h"
 #include <wrl/client.h>
 #include <cstdint>
 #include <string>
@@ -36,8 +38,8 @@ struct FontState {
 };
 
 FontState& Fonts() {
-    static FontState state;
-    return state;
+    static rt::detail::UiCache<FontState> storage;
+    return storage.Get();
 }
 
 bool HasFamily(IDWriteFontCollection* c, const std::wstring& family) {
@@ -53,9 +55,10 @@ void Rebuild(FontState& f, IDWriteFactory* factory) {
     f.collection.Reset();
     f.family_in_collection = false;
     ComPtr<IDWriteFactory5> f5;
-    if (!f.files.empty() && SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&f5)))) {
+    if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&f5)))) {
         ComPtr<IDWriteFontSetBuilder1> builder;
         if (SUCCEEDED(f5->CreateFontSetBuilder(&builder))) {
+            rt::AppendEmbeddedFonts(*builder.Get());
             for (const std::wstring& path : f.files) {
                 ComPtr<IDWriteFontFile> file;
                 if (SUCCEEDED(f5->CreateFontFileReference(path.c_str(), nullptr, &file))) builder->AddFontFile(file.Get());
@@ -124,6 +127,12 @@ std::wstring AddFont(std::wstring_view path) {
     return family.empty() ? own : family;
 }
 
+std::wstring AddFont(std::span<const std::byte> bytes) {
+    auto family = lg::App::AddFont(bytes);
+    if (!family.empty()) ++Fonts().generation;
+    return family;
+}
+
 void SetOverlayFontFamily(std::wstring_view family) {
     FontState& f = Fonts();
     if (f.family == family) return;
@@ -136,7 +145,8 @@ std::wstring_view OverlayFontFamily() noexcept { return Fonts().family; }
 void DrawIcon(lg::Painter& painter, Icon icon, const lg::Rect& rect, lg::Color color, float stroke, bool fill) {
     ID2D1DeviceContext2* dc = painter.DeviceContext();
     if (!dc || icon == Icon::None || color.a <= 0.0f) return;
-    static IconBrush cache;
+    static rt::detail::UiCache<IconBrush> storage;
+    auto& cache = storage.Get();
     if (cache.dc.Get() != dc || !cache.brush) {
         cache.brush.Reset();
         cache.dc.Reset();
@@ -150,7 +160,8 @@ void DrawIcon(lg::Painter& painter, Icon icon, const lg::Rect& rect, lg::Color c
 
 namespace {
 ID2D1SolidColorBrush* PathBrush(ID2D1DeviceContext2* dc, lg::Color color) {
-    static IconBrush cache;
+    static rt::detail::UiCache<IconBrush> storage;
+    auto& cache = storage.Get();
     if (cache.dc.Get() != dc || !cache.brush) {
         cache.brush.Reset();
         cache.dc.Reset();
@@ -195,7 +206,8 @@ void FillGradient(lg::Painter& painter, const lg::Rect& r, float radius, const l
         ComPtr<ID2D1LinearGradientBrush> brush;
     };
     static ID2D1DeviceContext2* owner = nullptr;
-    static std::vector<Entry> cache;
+    static rt::detail::UiCache<std::vector<Entry>> storage;
+    auto& cache = storage.Get();
     if (owner != dc) {
         cache.clear();
         owner = dc;
@@ -341,8 +353,8 @@ struct BlurCache {
 };
 
 BlurCache& Blurs() {
-    static BlurCache cache;
-    return cache;
+    static rt::detail::UiCache<BlurCache> storage;
+    return storage.Get();
 }
 
 uint64_t HashMix(uint64_t h, uint64_t v) noexcept {
@@ -573,7 +585,8 @@ struct FadeBrush {
 bool PushFadeMask(lg::Painter& painter, float x0, float x1, const lg::Rect& bounds) {
     ID2D1DeviceContext2* dc = painter.DeviceContext();
     if (!dc || x1 <= x0) return false;
-    static FadeBrush cache;
+    static rt::detail::UiCache<FadeBrush> storage;
+    auto& cache = storage.Get();
     if (cache.dc != dc || !cache.brush) {
         cache.brush.Reset();
         cache.dc = nullptr;

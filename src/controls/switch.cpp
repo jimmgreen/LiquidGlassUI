@@ -105,8 +105,8 @@ void Switch::PaintLabel(lg::Painter& painter, const lg::Theme& theme, bool prepa
     const float top = absolute_.y + (absolute_.h - text_.Size().h) * 0.5f;   // items-center
     lg::Color ink = IsDarkTheme(theme) ? lg::Color{1, 1, 1, 1} : neutral::k900;
     lg::Color muted = neutral::k500;
-    if (!Enabled()) {
-        ink.a *= 0.4f;
+    if (!CanInteract()) {
+        ink.a *= 0.54f;
         muted.a *= 0.4f;
     }
     text_.Paint(painter, tx, top, ink, muted, Surface(theme), prepare);
@@ -118,9 +118,10 @@ void Switch::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const bool dark = IsDarkTheme(theme);
     const float u = Unit();
     const lg::Rect track = TrackRect();
-    const lg::Color accent = accent_.a > 0.0f ? accent_ : tokens::kAccent;
-    const lg::Color track_color = dark ? tokens::kDarkTrack : tokens::kLightTrack;
-    const float fill = Clamp01(pos_.x);
+    const auto accent = !CanInteract() ? Page(theme).muted_fg : (accent_.a > 0.0f ? accent_ : tokens::kAccent);
+    lg::Color track_color = dark ? tokens::kDarkTrack : tokens::kLightTrack;
+    if (!CanInteract()) track_color.a *= 0.58f;
+    const float fill = Clamp01(pos_.x) * (CanInteract() ? 1.0f : 0.54f);
 
     // 透镜（physics.ts pressedLens，sliderOptics 按 KNOB.h × lensScale / 120 缩放）。
     kit::Optics o = kit::ScaleOptics(kit::SliderOptics(), kKnobH * lens_scale_ / 120.0f);
@@ -152,7 +153,7 @@ void Switch::Draw(lg::Painter& painter, const lg::Theme& theme) {
     g.press = press_.x;
     g.dark = dark;
     g.surface = Surface(theme);
-    g.alpha = Enabled() ? 1.0f : 0.4f;
+    g.alpha = CanInteract() ? 1.0f : 0.65f;
     g.overlays = layers;
     g.overlay_count = n;
     FillLight(g, knob, dark);
@@ -169,7 +170,7 @@ void Switch::Toggle() {
 }
 
 void Switch::OnMouseDown(lg::Point local, uint32_t) {
-    if (!Enabled() || dragging_) return;
+    if (!CanInteract() || dragging_) return;
     dragging_ = true;
     moved_ = false;
     have_drag_pos_ = false;
@@ -219,7 +220,7 @@ void Switch::OnMouseUp(lg::Point local, uint32_t) {
 }
 
 bool Switch::OnKey(uint32_t vk) {
-    if ((vk == kVkReturn || vk == kVkSpace) && Enabled()) {
+    if ((vk == kVkReturn || vk == kVkSpace) && CanInteract()) {
         Toggle();
         return true;
     }
@@ -227,7 +228,7 @@ bool Switch::OnKey(uint32_t vk) {
 }
 
 bool Switch::AutomationToggle() {
-    if (!Enabled()) return false;
+    if (!CanInteract()) return false;
     Toggle();
     return true;
 }

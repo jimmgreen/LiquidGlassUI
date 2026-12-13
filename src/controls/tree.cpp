@@ -80,6 +80,18 @@ public:
     const TreeNode& N(int id) const { return *nodes[static_cast<size_t>(id)]; }
     const std::vector<int>& Kids(int id) const { return id < 0 ? roots : N(id).kids; }
 
+    int Append(int parent, std::wstring_view title, std::wstring_view trailing, lg::Icon icon) {
+        auto n = std::make_unique<TreeNode>();
+        n->parent = Valid(parent) ? parent : -1;
+        n->title = title;
+        n->trailing = trailing;
+        n->icon = icon;
+        const int id = static_cast<int>(nodes.size());
+        (n->parent < 0 ? roots : N(parent).kids).push_back(id);
+        nodes.push_back(std::move(n));
+        return id;
+    }
+
     void Repaint() { Invalidate(); }
     void Changed() {
         active_ = false;
@@ -625,17 +637,42 @@ Tree::Tree() { body_ = &static_cast<lg::ScrollViewer&>(*this).Add<detail::TreeBo
 Tree::~Tree() = default;
 
 int Tree::Add(int parent, std::wstring_view title, std::wstring_view trailing, lg::Icon icon) {
-    auto n = std::make_unique<detail::TreeNode>();
-    n->parent = body_->Valid(parent) ? parent : -1;
-    n->title = std::wstring(title);
-    n->trailing = std::wstring(trailing);
-    n->icon = icon;
-    const int id = static_cast<int>(body_->nodes.size());
-    body_->nodes.push_back(std::move(n));
-    if (body_->Valid(parent)) body_->N(parent).kids.push_back(id);
-    else body_->roots.push_back(id);
+    const int id = body_->Append(parent, title, trailing, icon);
     body_->Changed();
     return id;
+}
+
+bool Tree::SetItems(std::span<const TreeItem> items) {
+    for (size_t i = 0; i < items.size(); ++i)
+        if (items[i].parent < -1 || items[i].parent >= static_cast<int>(i)) return false;
+    // 一次性换入，避免逐节点布局，也避免在构造失败时留下无效的父子索引。
+    detail::TreeBody fresh(*this);
+    fresh.nodes.reserve(items.size());
+    for (const auto& item : items) fresh.Append(item.parent, item.title, item.trailing, item.icon);
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto& n = *fresh.nodes[i];
+        if (items[i].expanded && !n.kids.empty()) {
+            n.expanded = true;
+            n.open.Snap(1);
+        }
+    }
+    body_->nodes.swap(fresh.nodes);
+    body_->roots.swap(fresh.roots);
+    body_->selected = -1;
+    body_->moving_.clear();
+    body_->rows_.clear();  // 下一次 Prepare 前不要命中旧节点。
+    body_->Changed();
+    return true;
+}
+
+bool Tree::UpdateItem(int id, std::wstring_view title, std::wstring_view trailing) {
+    if (!body_->Valid(id)) return false;
+    auto& n = body_->N(id);
+    n.title = title;
+    n.trailing = trailing;
+    n.laid = false;
+    body_->Repaint();
+    return true;
 }
 
 Tree& Tree::Clear() {
@@ -643,6 +680,7 @@ Tree& Tree::Clear() {
     body_->roots.clear();
     body_->selected = -1;
     body_->moving_.clear();
+    body_->rows_.clear();  // 下一次 Prepare 前不要命中旧节点。
     body_->Changed();
     return *this;
 }

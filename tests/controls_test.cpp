@@ -1,0 +1,340 @@
+// 新控件使用与窗口相同的控件树，在内存里验证键盘、命中、布局以及事件顺序。
+#include <windows.h>
+#include <lg/lg.h>
+#include <lg/runtime/Tree.h>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+
+static int checks = 0, failures = 0;
+#define CHECK(...) do { ++checks; if (!(__VA_ARGS__)) { ++failures; \
+    std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #__VA_ARGS__); } } while (0)
+
+#include "grid_cases.h"
+#include "editor_cases.h"
+#include "surface_cases.h"
+
+static void TestWorkspace() {
+    using namespace lg;
+    {
+        // 只有启用且带说明的标签接收悬停。普通文字仍保留卡片按压效果。
+        rt::Tree tree;
+        tree.SetClientSize({300, 100});
+        auto& card = tree.EmplaceRoot<lg::GlassHost>().Add<Card>();
+        auto& label = card.Add<lg::Row>().Add<lg::Label>(L"筛选 4");
+        tree.Layout();
+        const auto r = label.AbsoluteBounds();
+        const lg::Point p{r.x + r.w / 2, r.y + r.h / 2};
+        CHECK(tree.HitTest(p) == &card);
+        label.ToolTip(L"第一列勾选参与筛选的条件");
+        tree.MouseMove(p, 0);
+        CHECK(tree.Hovered() == &label);
+        label.Enabled(false);
+        CHECK(tree.HitTest(p) == &card);
+        label.Enabled(true).ToolTip(L"");
+        CHECK(tree.HitTest(p) == &card);
+    }
+    {
+        // 卡片应把点击交给下拉触发器，即使该控件没有声明 UIA 操作模式。
+        rt::Tree tree;
+        tree.SetClientSize({360, 300});
+        auto& root = tree.EmplaceRoot<lg::GlassHost>();
+        auto& card = root.Add<Card>();
+        card.Grow();
+        auto& row = card.Add<lg::Row>();
+        auto& select = row.Add<lg::Select>();
+        select.Option(L"0", L"第一项").Option(L"1", L"第二项").Value(L"0");
+        tree.Layout();
+        const auto r = select.AbsoluteBounds();
+        const lg::Point point{r.x + r.w * 0.5f, r.y + r.h * 0.5f};
+        CHECK(tree.HitTest(point) == &select);
+        tree.MouseDown(point, rt::kMouseLeft, rt::kMouseLeft);
+        tree.MouseUp(point, 0, rt::kMouseLeft);
+        CHECK(select.IsOpen());
+        tree.KeyDown(0x23); // End
+        tree.KeyDown(0x0D); // Enter
+        CHECK(select.Value() == L"1" && !select.IsOpen());
+    }
+    {
+        rt::Tree tree;
+        tree.SetClientSize({440, 440});
+        auto& root = tree.EmplaceRoot<lg::GlassHost>();
+        auto& card = root.Add<Card>();
+        card.Grow().AlignMain(lg::MainAlign::Center);
+        auto& row = card.Add<lg::Row>();
+        row.AlignMain(lg::MainAlign::Center);
+        auto& picker = row.Add<lg::ColorPicker>();
+        picker.Alpha(false).Presets({{1, 0, 0, 1}});
+        tree.Layout();
+        const auto r = picker.AbsoluteBounds();
+        const lg::Point bead{r.x + r.w / 2, r.y + r.h / 2};
+        CHECK(tree.HitTest(bead) == &picker);
+        auto& automation = static_cast<lg::Control&>(picker);
+        CHECK(automation.AutomationPatterns() & lg::rt::kPatternExpand);
+        CHECK(automation.AutomationExpand() && automation.AutomationExpandState() == 1);
+        CHECK(automation.AutomationCollapse() && automation.AutomationExpandState() == 0);
+        tree.MouseDown(bead, rt::kMouseLeft, rt::kMouseLeft);
+        tree.MouseUp(bead, 0, rt::kMouseLeft);
+        CHECK(picker.IsOpen());
+        // 正中的色珠上下都没有足够空间，预设应留在窗口下沿以内。
+        const lg::Point preset{120, 408};
+        tree.MouseDown(preset, rt::kMouseLeft, rt::kMouseLeft);
+        tree.MouseUp(preset, 0, rt::kMouseLeft);
+        CHECK(!picker.IsOpen() && picker.Hex() == L"#FF0000");
+        picker.Enabled(false);
+        CHECK(!automation.AutomationExpand() && !picker.IsOpen());
+    }
+    {
+        rt::Tree tree;
+        tree.SetClientSize({400, 160});
+        auto& root = tree.EmplaceRoot<lg::GlassHost>();
+        auto& card = root.Add<Card>();
+        auto& digits = card.Add<Segmented>();
+        digits.Item(L"不固定").Item(L"2 位").Item(L"3 位").FillWidth();
+        tree.Layout();
+        auto& automation = static_cast<lg::Control&>(digits);
+        int events = 0;
+        digits.OnChange([&](int i) { CHECK(i == 2); ++events; });
+        digits.Select(1);
+        CHECK(events == 0);
+        CHECK(automation.AutomationPatterns() & lg::kPatternSelection);
+        const auto bounds = digits.AbsoluteBounds();
+        const lg::Point third{bounds.x + bounds.w * 5 / 6, bounds.y + bounds.h / 2};
+        CHECK(tree.HitTest(third) == &digits);
+        CHECK(automation.AutomationSelectIndex(2) && digits.Selected() == 2 && events == 1);
+        CHECK(automation.AutomationSelectIndex(2) && events == 1);
+        CHECK(!automation.AutomationSelectIndex(-1) && !automation.AutomationSelectIndex(3));
+        digits.Select(1);
+        tree.MouseDown(third, 1, 1);
+        tree.MouseUp(third, 0, 1);
+        CHECK(digits.Selected() == 2 && events == 2);
+        digits.Enabled(false);
+        CHECK(!automation.AutomationSelectIndex(1) && digits.Selected() == 2 && events == 2);
+    }
+    rt::Tree tree;
+    tree.SetClientSize({390, 560});
+    auto& root = tree.EmplaceRoot<lg::GlassHost>();
+    auto& tabs = root.Add<TabControl>();
+    CHECK(tabs.Count() == 0 && tabs.Selected() == -1);
+    auto& first = tabs.AddTab(L"设置");
+    auto& second = tabs.AddTab(L"预览");
+    int changes = 0;
+    tabs.OnSelect([&](int) { ++changes; });
+    auto& form = first.Add<Form>();
+    auto& field = form.Field(L"图纸标题").Required().Help(L"导出时使用");
+    auto& editor = field.Add<lg::Input>();
+    field.Validator([&]() -> std::wstring { return editor.Text().empty() ? L"需要标题" : L""; });
+    CHECK(editor.AccessibleName() == L"图纸标题");
+    CHECK(!form.ValidateAll() && editor.AccessibleHelp() == L"需要标题");
+    editor.Text(L"地下一层");
+    CHECK(form.ValidateAll() && editor.AccessibleHelp() == L"导出时使用");
+    auto& row = form.Add<lg::Row>();
+    auto& nested = row.Add<FormField>(L"不可编辑字段").Error(L"错误");
+    CHECK(!form.ValidateAll());
+    nested.Enabled(false);
+    CHECK(form.ValidateAll());
+    auto& card = first.Add<SettingsCard>(L"自动打开", Icon::Layers01);
+    card.Description(L"这是一个需要在窄面板和高缩放下自动换行的中文说明，旁边的开关仍应可操作。");
+    auto& toggle = card.Actions().Add<lg::Switch>(true);
+    second.Add<EmptyState>(Icon::Folder01, L"无内容", L"先选择图纸");
+    tree.Layout();
+    CHECK(first.Visible() && !second.Visible());
+    CHECK(toggle.AbsoluteBounds().Right() <= card.AbsoluteBounds().Right());
+    editor.Focus();
+    tabs.Select(1).Select(1).Select(-1).Select(2);
+    tree.Layout();
+    CHECK(!first.Visible() && second.Visible() && changes == 1 && !editor.HasFocus());
+    tabs.Select(0);
+    tree.Layout();
+    CHECK(tabs.Selected() == 0 && changes == 2 && editor.Text() == L"地下一层");
+    RadioSelection group;
+    auto& a = first.Add<RadioButton>(group, L"自动");
+    auto& b = first.Add<RadioButton>(group, L"手动");
+    int picks = 0;
+    b.OnChecked([&]() { ++picks; });
+    a.Checked();
+    tree.Layout();
+    CHECK(group.Selected() == 0 && !b.IsChecked());
+    a.Focus();
+    CHECK(tree.KeyDown(0x27));
+    CHECK(group.Selected() == 1 && b.HasFocus() && !a.IsChecked() && picks == 1);
+    CHECK(tree.KeyDown(0x20) && picks == 1);
+    first.Remove(b);
+    CHECK(group.Selected() == -1);
+    a.Checked();
+    CHECK(group.Selected() == 0);
+    for (int i = 0; i < 240 && tree.Animating(); ++i) tree.Tick(1.0f / 60.0f);
+    CHECK(!tree.Animating());
+}
+
+static void TestCollections() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({350, 320});
+    auto& list = tree.EmplaceRoot<lg::List>();
+    int activated = -1, toggled = 0;
+    list.Groups({{L"alpha", L"一", {{Icon::Pencil, L"命令 1"}, {Icon::Check, L"命令 2"}}},
+                 {L"beta", L"二", {{Icon::FileEdit, L"命令 3"}}}})
+        .ActivateOnClick().RowHeight(40).Select(4).OnActivate([&](int i) { activated = list.DataIndex(i); })
+        .OnGroupExpanded([&](auto id, bool) { CHECK(id == L"alpha"); ++toggled; });
+    tree.Layout();
+    CHECK(list.SelectedDataIndex() == 2 && list.ViewIndex(2) == 4);
+    list.CommandStyle();
+    tree.Layout();
+    CHECK(list.Selected() == 4 && list.SelectedDataIndex() == 2 && activated == -1 && toggled == 0);
+    list.ExpandGroup(L"alpha", false);
+    tree.Layout();
+    CHECK(list.Count() == 3 && list.DataIndex(0) == -1 && list.Selected() == 2 && list.ViewIndex(0) == -1);
+    CHECK(list.SelectedDataIndex() == 2 && !list.GroupExpanded(L"alpha"));
+    list.Focus();
+    CHECK(tree.KeyDown(0x0d) && activated == 2);
+    CHECK(tree.KeyDown(0x24) && tree.KeyDown(0x27) && toggled == 2 && list.Count() == 5);
+    tree.Layout();
+    tree.MouseDown({48, 64}, 1, 1);
+    tree.MouseUp({48, 64}, 0, 1);
+    CHECK(activated == 0);
+    // 窄分组保留主标题，隐藏的尾注可通过行提示查看；放宽后不留旧提示。
+    list.OnGroupExpanded({}).Groups({{L"narrow", L"分类", {{Icon::FileEdit, L"结构楼梯详图", {}, L"LONG_COMMAND"}}}});
+    tree.SetClientSize({170, 240});
+    tree.Layout();
+    tree.MouseMove({46, 62}, 0);
+    CHECK(tree.Hovered() && tree.Hovered()->ToolTip() == L"结构楼梯详图  ·  LONG_COMMAND");
+    CHECK(list.DataIndex(1) == 0 && list.Item(1).trailing == L"LONG_COMMAND");
+    tree.SetClientSize({350, 320});
+    tree.Layout();
+    tree.MouseMove({46, 62}, 0);
+    CHECK(tree.Hovered() && tree.Hovered()->ToolTip().empty());
+    // 从单条过滤结果恢复长列表，选中的末行应在第一次布局就进入视口。
+    ListGroup restored{L"restored", L"分类"};
+    restored.items.resize(50);
+    list.Groups({restored}).Select(50);
+    tree.Layout();
+    CHECK(list.SelectedDataIndex() == 49 && std::fabs(list.OffsetY() - (list.ContentHeight() - list.AbsoluteBounds().h)) < 0.5f);
+    // 从玻璃滑块下缘抓起，按住不动时不能因命中范围与绘制行程不同而跳动。
+    list.ThumbInset(6);
+    const auto viewport = list.AbsoluteBounds();
+    const float end = list.ContentHeight() - viewport.h;
+    const lg::Point grip{viewport.Right() - 13, viewport.Bottom() - 10};
+    tree.MouseDown(grip, 1, 1);
+    tree.MouseMove(grip, 1);
+    CHECK(std::fabs(list.OffsetY() - end) < 0.5f);
+    tree.MouseMove({grip.x, 0}, 1);
+    CHECK(list.OffsetY() < 0.5f);
+    tree.MouseMove(grip, 1);
+    tree.MouseUp(grip, 0, 1);
+    CHECK(std::fabs(list.OffsetY() - end) < 0.5f);
+    list.ScrollToY(0, false);
+    list.OnGroupExpanded({}).Groups({{L"", L"未命名", {{Icon::Check, L"子项"}}}});
+    list.Add(Icon::FileEdit, L"独立条目").ExpandGroup(L"", false);
+    CHECK(list.Count() == 2 && list.DataIndex(1) == 1);
+    list.ExpandGroup(L"", true);
+    CHECK(list.Count() == 3 && list.DataIndex(1) == 0);
+    list.CommandStyle(false);
+    CHECK(list.GroupExpanded(L"") && list.Item(1).title == L"子项");
+    list.Clear().Add(Icon::FileEdit, L"文档").Select(0);
+    CHECK(list.SelectedDataIndex() == 0 && list.Count() == 1);
+    restored.items.resize(4096);
+    list.Groups({restored, {L"tail", L"末组", {{Icon::Check, L"最后一项"}}}}).Select(4098);
+    CHECK(list.ViewIndex(4096) == 4098 && list.SelectedDataIndex() == 4096);
+    list.ExpandGroup(L"restored", false);
+    CHECK(list.ViewIndex(4095) == -1 && list.ViewIndex(4096) == 2 && list.Selected() == 2);
+    list.ExpandGroup(L"restored", true);
+    CHECK(list.DataIndex(list.ViewIndex(4095)) == 4095 && list.Selected() == 4098);
+    list.Clear().Add(Icon::FileEdit, L"替换");
+    CHECK(list.ViewIndex(4096) == -1 && list.ViewIndex(0) == 0 && list.ViewIndex(-1) == -1);
+    auto& outline = tree.EmplaceRoot<lg::Tree>();
+    const TreeItem items[] = {{-1, L"目录", {}, Icon::Folder01, true}, {0, L"图纸"}};
+    CHECK(outline.SetItems(items));
+    outline.Select(1);
+    tree.Layout();
+    CHECK(outline.Count() == 2 && outline.Expanded(0) && outline.Selected() == 1);
+    const TreeItem bad[] = {{1, L"父节点不存在"}};
+    CHECK(!outline.SetItems(bad) && outline.Count() == 2);
+    CHECK(outline.UpdateItem(1, L"已更新") && outline.Title(1) == L"已更新");
+    CHECK(!outline.UpdateItem(9, L"无效") && outline.Selected() == 1 && outline.Expanded(0));
+}
+
+static std::vector<char> ReadFixture(const char* name) {
+    std::ifstream in(std::string(LG_FIXTURES) + name, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+static void TestAssets() {
+    auto font = ReadFixture("fonts/CalSans-Regular.ttf");
+    const auto name = lg::AddFont(std::as_bytes(std::span(font)));
+    CHECK(!name.empty() && name == lg::App::AddFont(std::as_bytes(std::span(font))));
+    CHECK(lg::AddFont(std::span<const std::byte>{}).empty());
+    font.clear();
+    auto ico = ReadFixture("resources/app.ico");
+    lg::rt::Tree tree;
+    auto& view = tree.EmplaceRoot<lg::ImageView>();
+    CHECK(view.LoadMemory(std::as_bytes(std::span(ico))));
+    const auto size = view.PixelSize();
+    CHECK(size.w > 0 && size.h > 0 && size.h < lg::rt::kUnbounded);
+    CHECK(!view.LoadMemory({}) && view.PixelSize().w == size.w);
+    CHECK(tree.MeasureRoot(76).h <= 76);
+    view.Image({});
+    CHECK(view.PixelSize().w == 0);
+
+    // 窗口共用图片像素，但不共用设备资源。源对象释放、设备重建、切回图片均可绘制。
+    auto image = lg::IconImage::FromMemory(std::as_bytes(std::span(ico)));
+    lg::Window first(L"Backdrop A"), second(L"Backdrop B");
+    auto& a = first.Root().Add<lg::GlassHost>();
+    auto& b = second.Root().Add<lg::GlassHost>();
+    a.Grow();
+    b.Grow();
+    a.BackdropBitmap(image).BackdropVeil({1, 1, 1, 0.2f});
+    b.BackdropBitmap(image);
+    image = {};
+    CHECK(first.RenderFrame() && second.RenderFrame());
+    CHECK(first.FramesPresented() && second.FramesPresented());
+    CHECK(!a.BackdropImageFailed() && !b.BackdropImageFailed());
+    const auto generation = first.DeviceGeneration();
+    first.SimulateDeviceLoss();
+    CHECK(first.RenderFrame() && first.DeviceGeneration() > generation && !a.BackdropImageFailed());
+    a.BackdropBitmap({});
+    CHECK(first.RenderFrame() && a.BackdropImageFailed());
+    a.BackdropImageData(std::make_shared<const std::vector<uint8_t>>(ico.begin(), ico.end()));
+    CHECK(first.RenderFrame() && !a.BackdropImageFailed());
+    second.Invalidate();
+    CHECK(second.RenderFrame() && !b.BackdropImageFailed());
+
+    // 显示自选图片时用户仍可原地替换或移动文件，窗口不应持有解码器的文件锁。
+    wchar_t dir[MAX_PATH]{}, file[MAX_PATH]{};
+    const auto length = GetTempPathW(MAX_PATH, dir);
+    const bool created = length && length < MAX_PATH && GetTempFileNameW(dir, L"lgb", 0, file);
+    CHECK(created);
+    if (created) {
+        {
+            std::ofstream stream(file, std::ios::binary);
+            CHECK(stream.write(ico.data(), static_cast<std::streamsize>(ico.size())));
+        }
+        a.BackdropImage(file);
+        CHECK(first.RenderFrame() && !a.BackdropImageFailed());
+        const bool removed = DeleteFileW(file) != FALSE;
+        CHECK(removed);
+        a.BackdropImage(file);
+        CHECK(first.RenderFrame() && a.BackdropImageFailed());
+        if (!removed) DeleteFileW(file);
+    }
+}
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    lg::App::Init();
+    std::puts("Workspace");
+    TestWorkspace();
+    std::puts("Collections");
+    TestCollections();
+    std::puts("Assets");
+    TestAssets();
+    std::puts("DataGrid");
+    TestDataGrid();
+    std::puts("Surfaces");
+    TestSurfaces();
+    std::puts("Editors");
+    TestEditors();
+    std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
+    return failures != 0;
+}

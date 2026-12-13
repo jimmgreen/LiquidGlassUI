@@ -10,6 +10,18 @@ using ShaderPalette = LG_BASE::ShaderPalette;
 using ShaderShape = LG_BASE::ShaderShape;
 using ShaderKind = LG_BASE::ShaderKind;
 using LG_BASE::kShaderMaxColors;
+// 工作台背景随明暗主题调整，保证玻璃上的小字号有足够对比度。
+inline ShaderParams WorkspaceBackdrop(bool dark = false) {
+    ShaderParams p;
+    p.kind = ShaderKind::MeshGradient;
+    p.palette = dark
+        ? ShaderPalette::Of({Color::Hex(0x243E60), Color::Hex(0x302953), Color::Hex(0x101727), Color::Hex(0x103A43)})
+        : ShaderPalette::Of({Color::Hex(0xBEDCFB), Color::Hex(0xE8E3FA), Color::Hex(0xEDF5FF), Color::Hex(0xC8F1EC)});
+    p.shape.distortion = 0.9f;
+    p.shape.swirl = 0.35f;
+    return p;
+}
+
 // 树苗背景（取值 8，即 lg::rt::ShaderKind::Saplings；常量保留给旧调用点）：一张失焦的“风里的几棵小树苗”——左侧奶油花云、
 // 天蓝竖带、斜枝互生小叶、枝间奶油白小花、右侧深绿叶影。time 推进 = 风（枝摆叶颤），center = 指针光
 // （配合 GlassHost::BackdropPointer：指针移动才起风、光跟着指针，静止零开销）。

@@ -13,6 +13,11 @@ namespace lg {
 // W：lg::Window 或控件 WindowOf() 给的底层窗口（都有线程安全的 Post）。
 template <class W>
 inline void Later(W& window, float seconds, std::function<void()> fn) {
+    if (App::Hosted()) {
+        // 宿主的消息循环会派发窗口定时器。关闭窗口时原生定时器和回调一起失效。
+        window.SetTimeout(seconds, std::move(fn));
+        return;
+    }
     W* w = &window;
     std::thread([w, seconds, fn = std::move(fn)]() mutable {
         std::this_thread::sleep_for(std::chrono::duration<float>(seconds));

@@ -26,6 +26,14 @@ struct ListItem {
     std::wstring detail;     // 第二行（空 = 单行）
     std::wstring trailing;   // 右侧尾注：页数、大小、时间
     lg::IconImage image;     // 彩色图标（非空时代替 icon，同一位置、同一尺寸）
+    // 自绘回调收到准备 / 绘制阶段和图标槽，不在回调中改变列表。
+    std::function<void(lg::Painter&, const lg::Theme&, lg::Rect, bool prepare)> draw_icon;
+};
+
+struct ListGroup {
+    std::wstring id, title;
+    std::vector<ListItem> items;
+    bool expanded = true;
 };
 
 namespace detail {
@@ -38,6 +46,15 @@ public:
     ~List() override;
 
     List& Items(std::vector<ListItem> items);
+    // 分组模式的选中与激活事件仍给出视图行。数据行按原始输入顺序编号，组头为 -1。
+    List& Groups(std::vector<ListGroup> groups);
+    List& ExpandGroup(std::wstring_view id, bool expanded);
+    bool GroupExpanded(std::wstring_view id) const;
+    int DataIndex(int view) const noexcept;
+    int ViewIndex(int data) const noexcept;
+    int SelectedDataIndex() const noexcept { return DataIndex(Selected()); }
+    List& ActivateOnClick(bool enabled = true);
+    List& OnGroupExpanded(std::function<void(std::wstring_view, bool)> fn);
     List& Add(ListItem item);
     List& Add(lg::Icon icon, std::wstring_view title, std::wstring_view detail = {}, std::wstring_view trailing = {});
     List& Clear();
@@ -53,6 +70,8 @@ public:
     List& Empty(lg::Icon icon, std::wstring_view title, std::wstring_view hint = {});
     // 选中胶囊着色（a = 0 = 磨砂白 / 暗页淡白，默认）。
     List& SelectionTint(lg::Color color);
+    // 命令列表：分组细线、选中标记和更清晰的别名，不改变行高、索引或激活方式。
+    List& CommandStyle(bool enabled = true);
 
     List& OnSelect(std::function<void(int)> fn);
     List& OnActivate(std::function<void(int)> fn);

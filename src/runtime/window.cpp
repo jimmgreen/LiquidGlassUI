@@ -4,6 +4,7 @@
 #include "lg/runtime/Panel.h"
 #include "lg/runtime/Text.h"
 #include "shader_effect.h"
+#include "hosted.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -21,6 +22,8 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <deque>
+#include <mutex>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -36,13 +39,23 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"LgRuntimeWindow";
 constexpr UINT kMsgPost = WM_APP + 0x31;
+constexpr UINT kMsgFrame = WM_APP + 0x32;
+constexpr UINT_PTR kFrameTimer = 0x4C470001;
 constexpr UINT_PTR kSizeMoveTimer = 0x4C47;
 
 std::vector<Window*>& Windows() {
     static std::vector<Window*> list;
     return list;
 }
-DWORD g_ui_thread = 0;
+std::atomic<DWORD> g_ui_thread{0};
+std::atomic<bool> g_hosted{false};
+std::atomic<unsigned> g_objects{0};
+std::mutex g_post_mutex;
+std::deque<std::function<void()>> g_posts;
+HWND g_dispatcher = nullptr;
+HINSTANCE g_class_module = nullptr;
+bool g_closing = false;
+bool g_cleanup_active = false;
 bool g_quit = false;
 int g_exit_code = 0;
 
@@ -60,8 +73,9 @@ double TickSeconds(int64_t ticks) {
     return static_cast<double>(ticks) / freq;
 }
 
+ComPtr<ID2D1Factory3> g_factory;
 ID2D1Factory3* SharedFactory() {
-    static ComPtr<ID2D1Factory3> factory;
+    auto& factory = g_factory;
     if (!factory) {
         D2D1_FACTORY_OPTIONS fo{};
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory3), &fo,
@@ -71,6 +85,19 @@ ID2D1Factory3* SharedFactory() {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    detail::NativeCallback callback;
+    if (msg == kMsgPost && hwnd == g_dispatcher) {
+        // 消息本身不带函数地址。关闭时只需清掉本库的队列，不碰宿主线程消息。
+        std::function<void()> fn;
+        {
+            std::lock_guard lock(g_post_mutex);
+            if (g_posts.empty() || g_closing) return 0;
+            fn = std::move(g_posts.front());
+            g_posts.pop_front();
+        }
+        if (fn) fn();
+        return 0;
+    }
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
@@ -83,17 +110,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 bool RegisterClassOnce() {
-    static bool done = false;
-    if (done) return true;
+    if (g_class_module) return true;
     WNDCLASSEXW wc{sizeof(wc)};
     wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = WndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            kClassName, &wc.hInstance)) return false;
     wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     wc.lpszClassName = kClassName;
     wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-    done = RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
-    return done;
+    if (!RegisterClassExW(&wc)) return false;
+    g_class_module = wc.hInstance;
+    return true;
 }
 
 uint32_t ButtonsOf(WPARAM wp) {
@@ -162,8 +190,10 @@ bool TextOf(IDataObject* data, std::wstring* text) {
 class DropTarget final : public IDropTarget {
 public:
     DropTarget(Window* w, HWND hwnd) : window_(w), hwnd_(hwnd) {
+        ++g_objects;
         CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper_));
     }
+    ~DropTarget() { --g_objects; }
     void Detach() { window_ = nullptr; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (riid == IID_IUnknown || riid == IID_IDropTarget) {
@@ -176,11 +206,13 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
     ULONG STDMETHODCALLTYPE Release() override {
+        detail::NativeCallback callback;
         const LONG n = InterlockedDecrement(&refs_);
         if (n == 0) delete this;
         return static_cast<ULONG>(n);
     }
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* effect) override {
+        detail::NativeCallback callback;
         files_ = FilesOf(data);
         has_text_ = files_.empty() && TextOf(data, nullptr);
         if (helper_) {
@@ -190,6 +222,7 @@ public:
         return Over(pt, effect);
     }
     HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL pt, DWORD* effect) override {
+        detail::NativeCallback callback;
         if (helper_) {
             POINT p{pt.x, pt.y};
             helper_->DragOver(&p, *effect);
@@ -197,6 +230,7 @@ public:
         return Over(pt, effect);
     }
     HRESULT STDMETHODCALLTYPE DragLeave() override {
+        detail::NativeCallback callback;
         if (helper_) helper_->DragLeave();
         if (window_) window_->FileDragLeave();
         files_.clear();
@@ -204,6 +238,7 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect) override {
+        detail::NativeCallback callback;
         if (helper_) {
             POINT p{pt.x, pt.y};
             helper_->Drop(data, &p, *effect);
@@ -257,9 +292,18 @@ private:
 
 // ---- GPU 资源 ----
 struct Window::Gpu {
-    ComPtr<ID3D11Device> d3d;
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<ID2D1Device2> d2d;
+    // 同一宿主 UI 线程共用设备，绘制上下文、交换链和合成目标仍严格按窗口持有。
+    struct Devices {
+        ComPtr<ID3D11Device> d3d;
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<ID2D1Device2> d2d;
+        bool warp = false;
+    } devices;
+
+    static Devices& HostedDevices() {
+        static detail::UiCache<Devices> cache;
+        return cache.Get();
+    }
     ComPtr<ID2D1DeviceContext2> dc;
     ComPtr<IDXGISwapChain2> swap;
     ComPtr<ID2D1Bitmap1> target;
@@ -292,10 +336,18 @@ bool SystemMotion() {
 
 Window::Window(const WindowOptions& options) : options_(options), painter_(std::make_unique<Painter>()) {
     SetClientSize({static_cast<float>(options.width), static_cast<float>(options.height)});
+    ++g_objects;
 }
 
 Window::~Window() {
+    detail::NativeCallback callback;
     if (frame_alive_) frame_alive_->signal = nullptr;   // OnFrame 令牌之后断开成为 no-op
+    alive_.store(nullptr);
+    if (drop_target_) {
+        static_cast<DropTarget*>(static_cast<IDropTarget*>(drop_target_))->Detach();
+        RevokeDragDrop(static_cast<HWND>(hwnd_));
+        drop_target_ = nullptr;
+    }
     UiaShutdown();   // 析构路径先摘 GWLP_USERDATA，WM_DESTROY 到不了 HandleMessage：这里先断开 provider
     if (hwnd_) {
         SetWindowLongPtrW(static_cast<HWND>(hwnd_), GWLP_USERDATA, 0);
@@ -304,25 +356,40 @@ Window::~Window() {
     }
     auto& list = Windows();
     list.erase(std::remove(list.begin(), list.end(), this), list.end());
-    DiscardDevice();
+    DiscardDevice(false);
+    --g_objects;
 }
 
 bool Window::Create() {
-    App::Init();
+    if (!App::Init()) return false;
     if (hwnd_) return true;
+    const HWND parent = static_cast<HWND>(options_.parent);
+    const HWND frame = static_cast<HWND>(options_.frameTarget);
+    if ((parent && (options_.popup || GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId())) ||
+        (frame && (!parent || GetWindowThreadProcessId(frame, nullptr) != GetCurrentThreadId()))) return false;
     if (!RegisterClassOnce()) return false;
+    if (!alive_.load()) alive_.store(std::make_shared<bool>(true));
+    uia_shutting_down_ = false;
     DWORD style = options_.resizable ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
     DWORD ex = WS_EX_NOREDIRECTIONBITMAP;
-    if (options_.popup) {
+    if (parent) {
+        style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        options_.caption = false;
+        if (!frame) options_.resizable = false;
+    } else if (options_.popup) {
         style = WS_POPUP;
         ex |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         options_.caption = false;
         options_.resizable = false;
     }
     // 先按 96 DPI 建，WM_CREATE 后按所在显示器 DPI 调整客户区。
-    HWND hwnd = CreateWindowExW(ex, kClassName, options_.title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, options_.width,
-                                options_.height, static_cast<HWND>(options_.owner), nullptr, GetModuleHandleW(nullptr), this);
-    if (!hwnd) return false;
+    const int pos = parent ? 0 : CW_USEDEFAULT;
+    HWND hwnd = CreateWindowExW(ex, kClassName, options_.title.c_str(), style, pos, pos, options_.width,
+                                options_.height, parent ? parent : static_cast<HWND>(options_.owner), nullptr, g_class_module, this);
+    if (!hwnd) {
+        hwnd_ = nullptr;
+        return false;
+    }
     hwnd_ = hwnd;
     Windows().push_back(this);
     if (!options_.popup) {
@@ -332,6 +399,13 @@ bool Window::Create() {
     }
     dpi_ = GetDpiForWindow(hwnd);
     scale_ = static_cast<float>(dpi_) / 96.0f;
+    if (parent) {
+        RECT rc{};
+        GetClientRect(parent, &rc);
+        SetWindowPos(hwnd, nullptr, 0, 0, rc.right, rc.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetClientSize({px_w_ / scale_, px_h_ / scale_});
+        return true;
+    }
     if (options_.popup) {
         // 弹出层自绘圆角与阴影：关掉 Win11 的系统圆角裁剪与 DWM 过渡动画。
         const DWORD corner = 1;   // DWMWCP_DONOTROUND
@@ -354,7 +428,7 @@ bool Window::Create() {
 
 void Window::ApplyFrameStyle() {
     HWND hwnd = static_cast<HWND>(hwnd_);
-    if (!hwnd) return;
+    if (!hwnd || options_.parent) return;
     // 无边框：DWM 阴影靠 1px 外延维持（客户区仍全部可画）。
     const MARGINS m = options_.caption ? MARGINS{0, 0, 0, 0} : MARGINS{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(hwnd, &m);
@@ -490,12 +564,14 @@ bool Window::RunShortcut(uint32_t vk, bool esc_only) {
 bool Window::TreeShortcut(uint32_t vk) { return RunShortcut(vk, false); }
 
 bool Window::DispatchKey(uint32_t vk) {
-    if (vk == VK_ESCAPE && !ImeComposingFor(Focused()) && RunShortcut(VK_ESCAPE, true)) return true;
+    if (ModalRoot() || (vk == VK_ESCAPE && Focused() && Focused()->CanInteract() && Focused()->HandlesEscape())) {
+        if ((vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_TAB) && ImeComposingFor(Focused())) return false;
+    } else if (vk == VK_ESCAPE && !ImeComposingFor(Focused()) && RunShortcut(VK_ESCAPE, true)) return true;
     return KeyDown(vk, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
 }
 
 void Window::Close() {
-    if (hwnd_) PostMessageW(static_cast<HWND>(hwnd_), WM_CLOSE, 0, 0);
+    if (auto hwnd = static_cast<HWND>(FrameTarget())) PostMessageW(hwnd, WM_CLOSE, 0, 0);
 }
 
 void Window::Title(std::wstring_view title) {
@@ -514,12 +590,12 @@ void Window::SetClearColor(Color c) {
     HostInvalidate({});
 }
 
-bool Window::Maximized() const noexcept { return hwnd_ && IsZoomed(static_cast<HWND>(hwnd_)); }
+bool Window::Maximized() const noexcept { return hwnd_ && IsZoomed(static_cast<HWND>(FrameTarget())); }
 void Window::Minimize() {
-    if (hwnd_) ShowWindow(static_cast<HWND>(hwnd_), SW_MINIMIZE);
+    if (hwnd_) ShowWindow(static_cast<HWND>(FrameTarget()), SW_MINIMIZE);
 }
 void Window::ToggleMaximize() {
-    if (hwnd_) ShowWindow(static_cast<HWND>(hwnd_), Maximized() ? SW_RESTORE : SW_MAXIMIZE);
+    if (hwnd_) ShowWindow(static_cast<HWND>(FrameTarget()), Maximized() ? SW_RESTORE : SW_MAXIMIZE);
 }
 
 // ---- 设备 ----
@@ -529,24 +605,35 @@ bool Window::EnsureDevice() {
     if (!hwnd_ || px_w_ == 0 || px_h_ == 0) return false;
     if (!gpu_) {
         auto g = std::make_unique<Gpu>();
-        const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        warp_ = false;
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &g->d3d,
-                                       nullptr, nullptr);
-        if (FAILED(hr)) {
-            warp_ = true;
-            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &g->d3d, nullptr,
-                                   nullptr);
+        auto& devices = g->devices;
+        auto* cache = App::Hosted() ? &Gpu::HostedDevices() : nullptr;
+        if (cache && cache->d3d && SUCCEEDED(cache->d3d->GetDeviceRemovedReason())) {
+            devices = *cache;
+            if (FAILED(devices.d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &g->dc)))
+                g->dc.Reset();
         }
-        if (FAILED(hr) || FAILED(g->d3d.As(&g->dxgi))) return false;
-        ID2D1Factory3* f = SharedFactory();
-        if (!f || FAILED(f->CreateDevice(g->dxgi.Get(), &g->d2d)) ||
-            FAILED(g->d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &g->dc)))
-            return false;
+        if (!g->dc) {
+            // 驱动重置或共享设备无法创建上下文时，当前窗口立即尝试新设备。
+            if (cache) *cache = {};
+            devices = {};
+            const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0,
+                                           D3D11_SDK_VERSION, &devices.d3d, nullptr, nullptr);
+            if (FAILED(hr)) {
+                devices.warp = true;
+                hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
+                                       D3D11_SDK_VERSION, &devices.d3d, nullptr, nullptr);
+            }
+            if (FAILED(hr) || FAILED(devices.d3d.As(&devices.dxgi))) return false;
+            ID2D1Factory3* f = SharedFactory();
+            if (!f || FAILED(f->CreateDevice(devices.dxgi.Get(), &devices.d2d)) ||
+                FAILED(devices.d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &g->dc)))
+                return false;
+        }
         g->dc->SetDpi(96.0f, 96.0f);   // 坐标换算由 Painter 的 scale 负责
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
-        if (FAILED(g->dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+        if (FAILED(devices.dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
         DXGI_SWAP_CHAIN_DESC1 sd{};
         sd.Width = px_w_;
         sd.Height = px_h_;
@@ -558,10 +645,10 @@ bool Window::EnsureDevice() {
         sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
         sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         ComPtr<IDXGISwapChain1> sc1;
-        if (FAILED(factory->CreateSwapChainForComposition(g->d3d.Get(), &sd, nullptr, &sc1)) || FAILED(sc1.As(&g->swap))) return false;
+        if (FAILED(factory->CreateSwapChainForComposition(devices.d3d.Get(), &sd, nullptr, &sc1)) || FAILED(sc1.As(&g->swap))) return false;
         g->swap->SetMaximumFrameLatency(1);
         waitable_ = g->swap->GetFrameLatencyWaitableObject();
-        if (FAILED(DCompositionCreateDevice(g->dxgi.Get(), IID_PPV_ARGS(&g->dcomp))) ||
+        if (FAILED(DCompositionCreateDevice(devices.dxgi.Get(), IID_PPV_ARGS(&g->dcomp))) ||
             FAILED(g->dcomp->CreateTargetForHwnd(static_cast<HWND>(hwnd_), TRUE, &g->dtarget)) ||
             FAILED(g->dcomp->CreateVisual(&g->visual)) || FAILED(g->visual->SetContent(g->swap.Get())) ||
             FAILED(g->dcomp->CreateVisual(&g->root)) || FAILED(g->root->AddVisual(g->visual.Get(), FALSE, nullptr)) ||
@@ -570,6 +657,8 @@ bool Window::EnsureDevice() {
             waitable_ = nullptr;
             return false;
         }
+        warp_ = devices.warp;
+        if (cache && !cache->d3d) *cache = devices;
         gpu_ = std::move(g);
         ++device_generation_;
         backdrop_dirty_ = backdrop_.enabled;   // 新设备：背景层重建并补画
@@ -586,7 +675,12 @@ bool Window::EnsureDevice() {
     return true;
 }
 
-void Window::DiscardDevice() {
+void Window::DiscardDevice(bool lost) {
+    if (lost && gpu_ && App::Hosted()) {
+        auto& cache = Gpu::HostedDevices();
+        // 其他窗口可能已换成新设备，不能被旧窗口迟到的丢失通知清空。
+        if (cache.d3d.Get() == gpu_->devices.d3d.Get()) cache = {};
+    }
     if (gpu_ && gpu_->dc) gpu_->dc->SetTarget(nullptr);
     if (waitable_) {
         CloseHandle(static_cast<HANDLE>(waitable_));
@@ -629,7 +723,8 @@ void Window::Backdrop(const ShaderBackdrop& backdrop) {
         return;
     }
     backdrop_dirty_ = true;
-    if (hwnd_) PostMessageW(static_cast<HWND>(hwnd_), WM_NULL, 0, 0);   // 唤醒阻塞中的消息循环补画
+    if (App::Hosted()) ScheduleHostedFrame();
+    else if (hwnd_) PostMessageW(static_cast<HWND>(hwnd_), WM_NULL, 0, 0);
 }
 
 bool Window::BackdropPlaying() const noexcept {
@@ -646,7 +741,7 @@ uint32_t Window::BackdropWaitMs() const noexcept {
     if (!BackdropPlaying()) return INFINITE;
     if (!backdrop_last_) return 0;
     const double interval = 1.0 / backdrop_.max_fps;
-    const double left = interval - TickSeconds(Now() - backdrop_last_);
+    const double left = interval - backdrop_lag_ - TickSeconds(Now() - backdrop_last_);
     return left <= 0.0005 ? 0u : static_cast<uint32_t>(std::ceil(left * 1000.0 - 0.5));
 }
 
@@ -663,7 +758,7 @@ bool Window::EnsureBackdropLayer() {
     if (!g.back_swap) {
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
-        if (FAILED(g.dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+        if (FAILED(g.devices.dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
         DXGI_SWAP_CHAIN_DESC1 sd{};
         sd.Width = bw;
         sd.Height = bh;
@@ -673,7 +768,7 @@ bool Window::EnsureBackdropLayer() {
         sd.BufferCount = 2;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-        if (FAILED(factory->CreateSwapChainForComposition(g.d3d.Get(), &sd, nullptr, &g.back_swap))) return false;
+        if (FAILED(factory->CreateSwapChainForComposition(g.devices.d3d.Get(), &sd, nullptr, &g.back_swap))) return false;
         if (FAILED(g.dcomp->CreateVisual(&g.back_visual)) || FAILED(g.back_visual->SetContent(g.back_swap.Get())) ||
             FAILED(g.back_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)) ||
             FAILED(g.root->AddVisual(g.back_visual.Get(), FALSE, g.visual.Get()))) {   // 插在 UI 层之下
@@ -731,16 +826,19 @@ bool Window::RenderBackdrop() {
     const bool playing = BackdropPlaying();
     if (!playing) backdrop_last_ = 0;   // 停住：恢复时不跳时间
     const int64_t now = Now();
-    bool due = backdrop_dirty_;
-    if (playing && (!backdrop_last_ || TickSeconds(now - backdrop_last_) >= 1.0 / backdrop_.max_fps - 0.0005)) due = true;
-    if (!due) return true;
+    const double elapsed = backdrop_last_ ? TickSeconds(now - backdrop_last_) : 0.0;
+    const double interval = 1.0 / backdrop_.max_fps;
+    const double lag = elapsed + backdrop_lag_ - interval;
+    if (!backdrop_dirty_ && (!playing || (backdrop_last_ && lag < -0.0005))) return true;
     if (!EnsureBackdropLayer()) {
         backdrop_dirty_ = false;   // 建不起来（设备不支持 / 暂时失败）：不空转，等下次参数 / 尺寸 / 设备变化再试
         backdrop_last_ = 0;
         return false;
     }
     if (playing) {
-        if (backdrop_last_) backdrop_time_ += static_cast<float>(std::min(TickSeconds(now - backdrop_last_), 0.1)) * backdrop_.speed;
+        backdrop_time_ += static_cast<float>(std::min(elapsed, 0.1)) * backdrop_.speed;
+        // 定时器晚醒时只缩短下次等待，不累计漂移。卡顿超过一帧直接丢掉欠帧，不连发补帧。
+        backdrop_lag_ = backdrop_last_ && !backdrop_dirty_ && lag < interval ? std::min(lag, interval * 0.5) : 0.0;
         backdrop_last_ = now;
     }
     Gpu& g = *gpu_;
@@ -812,6 +910,50 @@ bool Window::BackdropProbe(float u, float v, Color* out) {
 
 // ---- 帧 ----
 
+void Window::HostInvalidate(const Rect& dirty) {
+    Tree::HostInvalidate(dirty);
+    ScheduleHostedFrame();
+}
+
+void Window::HostAnimate(Control* control) {
+    Tree::HostAnimate(control);
+    ScheduleHostedFrame();
+}
+
+void Window::ScheduleHostedFrame() {
+    if (!App::Hosted() || !hwnd_ || hosted_rendering_ || hosted_pending_) return;
+    hosted_pending_ = PostMessageW(static_cast<HWND>(hwnd_), kMsgFrame, 0, 0) != FALSE;
+    if (!hosted_pending_) InvalidateRect(static_cast<HWND>(hwnd_), nullptr, FALSE);
+}
+
+void Window::RenderHostedFrame() {
+    if (!hwnd_ || hosted_rendering_) return;
+    HWND hwnd = static_cast<HWND>(hwnd_);
+    if (hosted_timer_) {
+        KillTimer(hwnd, kFrameTimer);
+        hosted_timer_ = false;
+    }
+    if (!Visible() || IsIconic(static_cast<HWND>(FrameTarget())) || !px_w_ || !px_h_) {
+        backdrop_last_ = 0;
+        return;
+    }
+    // 首帧由脏区唤醒，后续帧用窗口定时器限速。宿主线程不等待帧对象或自行取消息。
+    const int64_t start = Now();
+    hosted_rendering_ = true;
+    const bool rendered = RenderFrame();
+    const bool backdrop = hwnd_ && RenderBackdrop();
+    hosted_rendering_ = false;
+    if (!hwnd_ || !Visible()) return;
+    DWORD next = backdrop ? BackdropWaitMs() : INFINITE;
+    if (NeedsFrame()) {
+        // 绘制与 Present 已占用本帧时间，交给宿主的定时器只等待剩余部分。
+        const double remaining = 1000.0 / 60.0 - TickSeconds(Now() - start) * 1000.0;
+        const auto delay = static_cast<DWORD>(std::max(0.0, std::round(remaining)));
+        next = std::min<DWORD>(next, rendered ? delay : 250);
+    }
+    if (next != INFINITE) hosted_timer_ = SetTimer(hwnd, kFrameTimer, std::max<UINT>(USER_TIMER_MINIMUM, next), nullptr) != 0;
+}
+
 bool Window::NeedsFrame() const noexcept {
     if (!hwnd_ || px_w_ == 0 || px_h_ == 0 || IsIconic(static_cast<HWND>(hwnd_))) return false;
     return HasDirty() || NeedsLayout() || Animating() || full_present_ || !frame_fns_.empty();
@@ -824,7 +966,9 @@ bool Window::RenderFrame() {
     const float dt = last_tick_ ? static_cast<float>(std::clamp(TickSeconds(now - last_tick_), 0.0, 0.05)) : 1.0f / 60.0f;
     last_tick_ = (Animating() || !frame_fns_.empty()) ? now : 0;
     RunFrameCallbacks(dt);
+    if (!hwnd_ || !gpu_) return false;
     if (Animating()) Tick(dt);
+    if (!hwnd_ || !gpu_) return false;
     Layout();
     std::vector<Rect> dirty = TakeDirty();
     if (full_present_) dirty.assign(1, Rect{0.0f, 0.0f, ClientSize().w, ClientSize().h});
@@ -880,6 +1024,7 @@ Point Window::ClientDip(std::intptr_t lp) const {
 }
 
 int Window::NcHitTest(std::intptr_t lp) {
+    if (ModalRoot()) return HTCLIENT;
     HWND hwnd = static_cast<HWND>(hwnd_);
     POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     ScreenToClient(hwnd, &pt);
@@ -931,7 +1076,19 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
     const WPARAM wp = static_cast<WPARAM>(wparam);
     const LPARAM lp = static_cast<LPARAM>(lparam);
     if (!native_.Empty()) native_.Emit(msg, wparam, lparam);
+    if (!hwnd_) return 0;
     switch (msg) {
+    case kMsgFrame:
+        if (App::Hosted()) {
+            hosted_pending_ = false;
+            RenderHostedFrame();
+            return 0;
+        }
+        break;
+    case WM_SHOWWINDOW:
+        if (!wp) backdrop_last_ = 0;
+        if (App::Hosted() && wp) ScheduleHostedFrame();
+        break;
     case WM_NCCALCSIZE:
         if (wp && !options_.caption) {
             // 无边框：客户区 = 整窗。最大化时系统把窗口放大到“工作区 + 一圈边框”，客户区直接取所在显示器的
@@ -956,16 +1113,23 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         break;
     case WM_NCHITTEST:
         if (options_.popup) return HTCLIENT;
-        if (!options_.caption) return NcHitTest(lparam);
+        // 外壳可能正在向本子窗询问命中结果，不反向询问父窗。
+        if (options_.parent || !options_.caption) return NcHitTest(lparam);
         break;
     case WM_GETOBJECT:
         return UiaGetObject(wparam, lparam);
     case WM_MOUSEACTIVATE:
         if (options_.popup) return MA_NOACTIVATE;
         break;
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCRBUTTONUP:
     case WM_NCMOUSEMOVE:
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONUP:
+        if (options_.frameTarget && (wp == HTCAPTION || (wp >= HTLEFT && wp <= HTBOTTOMRIGHT)) &&
+            msg != WM_NCMOUSEMOVE && msg != WM_NCLBUTTONUP)
+            return SendMessageW(static_cast<HWND>(options_.frameTarget), msg, wp, lp);
+        if (msg == WM_NCLBUTTONDBLCLK || msg == WM_NCRBUTTONUP) break;
         if (!options_.caption && wp == HTMAXBUTTON) {
             ForwardNcMouse(msg, lparam);
             if (msg == WM_NCMOUSEMOVE && !nc_tracking_) {
@@ -981,12 +1145,20 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         MouseLeave();
         break;
     case WM_SIZE: {
-        if (wp == SIZE_MINIMIZED) return 0;
+        if (wp == SIZE_MINIMIZED) {
+            backdrop_last_ = 0;
+            return 0;
+        }
         px_w_ = LOWORD(lp);
         px_h_ = HIWORD(lp);
         SetClientSize({px_w_ / scale_, px_h_ / scale_});
         ResizeBuffers();
         full_present_ = true;
+        if (App::Hosted()) {
+            backdrop_dirty_ = backdrop_.enabled;
+            ScheduleHostedFrame();
+            return 0;
+        }
         RenderFrame();   // 拖动缩放时同步出帧，边缘不露底
         if (backdrop_.enabled) {
             backdrop_dirty_ = true;
@@ -997,15 +1169,24 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
     case WM_ACTIVATE:
         active_ = LOWORD(wp) != WA_INACTIVE;
         activated_.Emit(active_);
+        if (App::Hosted()) {
+            ScheduleHostedFrame();
+            if (options_.parent) return 0;
+        }
         break;
     case WM_SETTINGCHANGE:
         g_system_motion_read = false;   // 动画开关可能变了：下次重读
+        if (App::Hosted() && backdrop_.enabled && backdrop_.follow_system_motion) ScheduleHostedFrame();
         break;
+    case WM_DPICHANGED_AFTERPARENT:
     case WM_DPICHANGED: {
-        dpi_ = HIWORD(wp);
+        if (msg == WM_DPICHANGED_AFTERPARENT && !options_.parent) break;
+        dpi_ = msg == WM_DPICHANGED ? HIWORD(wp) : GetDpiForWindow(hwnd);
+        if (!dpi_) dpi_ = 96;
         scale_ = static_cast<float>(dpi_) / 96.0f;
         const RECT* r = reinterpret_cast<const RECT*>(lp);
-        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!options_.parent && r)
+            SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         SetClientSize({px_w_ / scale_, px_h_ / scale_});
         full_present_ = true;
         HostRelayout();
@@ -1016,16 +1197,21 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
         full_present_ = full_present_ || frames_ == 0;
-        RenderFrame();
+        if (App::Hosted()) RenderHostedFrame();
+        else RenderFrame();
         return 0;
     }
     case WM_ENTERSIZEMOVE:
-        SetTimer(hwnd, kSizeMoveTimer, 16, nullptr);   // 模态拖动循环里继续推动画
+        if (!App::Hosted()) SetTimer(hwnd, kSizeMoveTimer, 16, nullptr);
         return 0;
     case WM_EXITSIZEMOVE:
         KillTimer(hwnd, kSizeMoveTimer);
         return 0;
     case WM_TIMER:
+        if (wp == kFrameTimer && App::Hosted()) {
+            if (hosted_timer_) RenderHostedFrame();
+            return 0;
+        }
         if (wp == kSizeMoveTimer) {
             RenderFrame();
             RenderBackdrop();   // 模态拖动循环里背景层照常播放
@@ -1167,20 +1353,27 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY: {
+        if (App::Hosted()) {
+            if (hosted_timer_) KillTimer(hwnd, kFrameTimer);
+            hosted_pending_ = hosted_timer_ = false;
+            alive_.store(nullptr);
+            timers_.clear();
+            frame_fns_.clear();
+        }
         if (drop_target_) {
             static_cast<DropTarget*>(static_cast<IDropTarget*>(drop_target_))->Detach();
             RevokeDragDrop(hwnd);
             drop_target_ = nullptr;
         }
         UiaShutdown();
-        DiscardDevice();
+        DiscardDevice(false);
         auto& list = Windows();
         list.erase(std::remove(list.begin(), list.end(), this), list.end());
         hwnd_ = nullptr;
         closed_.Emit();
         // 只剩弹出层（或没有窗口）时才退出：菜单关掉不算"最后一个窗口"。
         const bool any_main = std::any_of(list.begin(), list.end(), [](const Window* w) { return !w->options_.popup; });
-        if (!options_.popup && !any_main) PostQuitMessage(g_exit_code);
+        if (!App::Hosted() && !options_.popup && !any_main) PostQuitMessage(g_exit_code);
         return 0;
     }
     default:
@@ -1353,6 +1546,8 @@ bool Window::OnImeRequest(std::uintptr_t wparam, std::intptr_t lparam, std::intp
 namespace {
 class DropSource final : public IDropSource {
 public:
+    DropSource() { ++g_objects; }
+    ~DropSource() { --g_objects; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (riid == IID_IUnknown || riid == IID_IDropSource) {
             *out = static_cast<IDropSource*>(this);
@@ -1364,6 +1559,7 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
     ULONG STDMETHODCALLTYPE Release() override {
+        detail::NativeCallback callback;
         const LONG n = InterlockedDecrement(&refs_);
         if (n == 0) delete this;
         return static_cast<ULONG>(n);
@@ -1381,6 +1577,7 @@ private:
 }  // namespace
 
 uint32_t Window::HostDragText(std::wstring_view text) {
+    detail::NativeCallback callback;
     if (text.empty()) return 0;
     ComPtr<IDataObject> data;
     if (FAILED(SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_PPV_ARGS(&data)))) return 0;
@@ -1411,47 +1608,120 @@ uint32_t Window::HostDragText(std::wstring_view text) {
 // ---- App ----
 
 bool App::Init() {
-    static bool done = false;
-    if (done) return true;
-    done = true;
+    if (Hosted()) return g_ui_thread == GetCurrentThreadId() && !g_closing;
+    if (g_ui_thread) return true;
     g_ui_thread = GetCurrentThreadId();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     OleInitialize(nullptr);   // STA + OLE（拖放、文件对话框）
     return true;
 }
 
+bool App::Hosted() noexcept { return g_hosted.load(); }
+
+bool App::InitHosted() {
+    const DWORD tid = GetCurrentThreadId();
+    if (g_ui_thread) return Hosted() && g_ui_thread == tid && !g_closing;
+    if (g_cleanup_active || !RegisterClassOnce()) return false;
+    // 使用相同的模块私有窗口类和空 user data。由已有消息循环派发，不用 PostThreadMessage。
+    HWND sink = CreateWindowExW(0, kClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_class_module, nullptr);
+    if (!sink) {
+        if (UnregisterClassW(kClassName, g_class_module)) {
+            g_class_module = nullptr;
+        } else {
+            // 类注册尚在，保留原线程与清理责任，禁止独立初始化并允许重试注销。
+            std::lock_guard lock(g_post_mutex);
+            g_closing = g_hosted = true;
+            g_ui_thread = tid;
+        }
+        return false;
+    }
+    std::lock_guard lock(g_post_mutex);
+    g_dispatcher = sink;
+    g_closing = false;
+    g_hosted = true;
+    g_ui_thread = tid;
+    return true;
+}
+
+bool App::HasActiveCallbacks() { return detail::NativeCallback::Active(); }
+
+bool App::CanShutdownHosted() {
+    if (!Hosted()) return !g_ui_thread && !g_class_module;
+    if (g_ui_thread != GetCurrentThreadId() || g_cleanup_active) return false;
+    return Windows().empty() && !g_objects.load() && Window::AutomationLiveProviders() == 0 && !HasActiveCallbacks();
+}
+
+bool App::ShutdownHosted() {
+    if (!CanShutdownHosted()) return false;
+    if (!Hosted()) return true;
+    g_cleanup_active = true;
+    std::deque<std::function<void()>> cancelled;
+    {
+        std::lock_guard lock(g_post_mutex);
+        g_closing = true;
+        cancelled.swap(g_posts);
+    }
+    // 析构用户捕获对象时允许再次投递，关停门禁会拒绝，不在锁内析构。
+    cancelled.clear();
+    if (g_dispatcher && DestroyWindow(g_dispatcher)) g_dispatcher = nullptr;
+    if (!g_dispatcher && g_class_module && UnregisterClassW(kClassName, g_class_module)) g_class_module = nullptr;
+    if (g_dispatcher || g_class_module) {
+        g_cleanup_active = false;
+        return false;
+    }
+    detail::CacheEntry::ResetAll();
+    g_factory.Reset();
+    g_system_motion_read = false;
+    std::lock_guard lock(g_post_mutex);
+    g_ui_thread = 0;
+    g_hosted = false;
+    g_closing = g_cleanup_active = false;
+    return true;
+}
+
 void App::Quit(int code) {
+    if (Hosted()) return;
     g_exit_code = code;
     g_quit = true;
     PostThreadMessageW(g_ui_thread, WM_NULL, 0, 0);
 }
 
-bool Window::Post(std::function<void()> fn) {
-    std::weak_ptr<bool> alive = alive_;
-    if (!g_ui_thread) return false;
-    auto* heap = new std::function<void()>([alive, fn = std::move(fn)] {
-        if (alive.lock()) fn();
-    });
-    if (PostThreadMessageW(g_ui_thread, kMsgPost, 0, reinterpret_cast<LPARAM>(heap))) return true;
-    delete heap;
-    return false;
+namespace {
+bool QueuePost(std::function<void()> fn) {
+    if (!fn) return false;
+    std::unique_lock lock(g_post_mutex);
+    if (!g_ui_thread || g_closing) return false;
+    if (App::Hosted()) {
+        if (!g_dispatcher) return false;
+        g_posts.push_back(std::move(fn));
+        if (PostMessageW(g_dispatcher, kMsgPost, 0, 0)) return true;
+        fn = std::move(g_posts.back());
+        g_posts.pop_back();
+        return false;
+    }
+    lock.unlock();
+    auto heap = std::make_unique<std::function<void()>>(std::move(fn));
+    if (!PostThreadMessageW(g_ui_thread, kMsgPost, 0, reinterpret_cast<LPARAM>(heap.get()))) return false;
+    heap.release();
+    return true;
 }
+}  // namespace
 
+bool Window::Post(std::function<void()> fn) { return Dispatcher().Post(std::move(fn)) == PostResult::Accepted; }
+
+std::wstring App::AddFont(std::span<const std::byte> bytes) { return ::lg::rt::AddFont(bytes); }
 std::wstring App::AddFont(std::wstring_view path) { return ::lg::rt::AddFont(path); }
 
 PostResult UiDispatcher::Post(std::function<void()> fn) const {
     if (alive_.expired() || !g_ui_thread || !fn) return PostResult::Closed;
-    auto* heap = new std::function<void()>([alive = alive_, fn = std::move(fn)] {
+    const bool queued = QueuePost([alive = alive_, fn = std::move(fn)] {
         if (alive.lock()) fn();
     });
-    if (PostThreadMessageW(g_ui_thread, kMsgPost, 0, reinterpret_cast<LPARAM>(heap))) return PostResult::Accepted;
-    delete heap;
-    return PostResult::Closed;
+    return queued ? PostResult::Accepted : PostResult::Closed;
 }
 
 void App::Post(std::function<void()> fn) {
-    auto* heap = new std::function<void()>(std::move(fn));
-    if (!PostThreadMessageW(g_ui_thread, kMsgPost, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
+    QueuePost(std::move(fn));
 }
 
 std::function<bool(void*)>*& MessageFilterSlot() {
@@ -1460,6 +1730,7 @@ std::function<bool(void*)>*& MessageFilterSlot() {
 }
 
 bool App::PumpOnce(bool block) {
+    if (Hosted()) return false;
     MSG msg;
     bool any_frame = false;
     DWORD wait = INFINITE;   // 背景层播放时：最多睡到下一帧背景
@@ -1517,6 +1788,7 @@ bool App::PumpOnce(bool block) {
 }
 
 int App::Run() {
+    if (Hosted()) return 0;
     Init();
     g_quit = false;
     while (!g_quit && !Windows().empty()) {

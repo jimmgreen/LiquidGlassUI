@@ -24,6 +24,9 @@ public:
     explicit Select(std::wstring_view label);
 
     Select& Label(std::wstring_view label);
+    Select& SizeClass(GlassSize size);
+    Select& Width(float width);
+    Select& MaxVisibleRows(int rows);
     Select& Placeholder(std::wstring_view text);
     Select& Option(std::wstring_view value, std::wstring_view label, bool disabled = false);
     Select& Options(std::vector<SelectOption> options);
@@ -45,6 +48,7 @@ public:
 
 protected:
     void Picked(int index, bool by_key) override;
+    bool MayHaveSelection() const override { return !value_.empty(); }
     bool Selected(int index) const override;
     std::wstring TriggerText() const override;
     lg::AutomationControlType AutomationType() const noexcept override {
@@ -55,6 +59,8 @@ protected:
 
 private:
     std::wstring placeholder_;
+    int visible_rows_ = 7;
+    mutable int value_index_ = -2;   // -2 待查找，-1 没有匹配值
     std::wstring value_;
     std::function<void(const std::wstring&)> changed_;
 };

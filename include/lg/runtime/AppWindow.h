@@ -28,6 +28,8 @@ struct WindowSpec {
     void* owner = nullptr;         // 所属窗口（HWND）：随它最小化、总在它上面、不进任务栏
     void* matchDpiHwnd = nullptr;  // 兼容字段（Per-Monitor v2 下各窗口自取 DPI）
     float cornerRadius = 0.0f;     // > 0：Win11 圆角
+    void* parent = nullptr;        // 非空时创建 WS_CHILD，客户区由父窗排布
+    void* frameTarget = nullptr;   // 标题栏操作发往这个外壳 HWND，默认操作自身
 };
 
 class AppWindow : public Window {

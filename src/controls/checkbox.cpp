@@ -82,8 +82,8 @@ void Checkbox::PaintLabel(lg::Painter& painter, const lg::Theme& theme, bool pre
     const float top = absolute_.y + (block - text_.Size().h) * 0.5f;
     lg::Color ink = IsDarkTheme(theme) ? lg::Color{1, 1, 1, 1} : neutral::k900;
     lg::Color muted = neutral::k500;
-    if (!Enabled()) {
-        ink.a *= 0.4f;
+    if (!CanInteract()) {
+        ink.a *= 0.54f;
         muted.a *= 0.4f;
     }
     text_.Paint(painter, tx, top, ink, muted, Surface(theme), prepare);
@@ -98,7 +98,7 @@ void Checkbox::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const lg::Rect b = BoxRect();
     const float radius_units = circle_ ? kBox * 0.5f : 30.0f;
     const float r = radius_units * u;
-    const lg::Color accent = accent_.a > 0.0f ? accent_ : tokens::kAccent;
+    const auto accent = !CanInteract() ? Page(theme).muted_fg : (accent_.a > 0.0f ? accent_ : tokens::kAccent);
     const float p = Clamp01(fill_.x);
 
     // 盒子：凹陷（well）+ 按填充淡入的强调色与勾。
@@ -136,7 +136,7 @@ void Checkbox::Draw(lg::Painter& painter, const lg::Theme& theme) {
     g.press = press_.x;
     g.dark = dark;
     g.surface = Surface(theme);
-    g.alpha = Enabled() ? 1.0f : 0.4f;
+    g.alpha = CanInteract() ? 1.0f : 0.4f;
     g.overlays = layers;
     g.overlay_count = n;
     FillLight(g, glass, dark);
@@ -156,7 +156,7 @@ void Checkbox::Toggle() {
 }
 
 void Checkbox::OnMouseDown(lg::Point local, uint32_t) {
-    if (!Enabled()) return;
+    if (!CanInteract()) return;
     pointer_ = local;
     BeginPress(local, BoxRect(), false);
 }
@@ -173,7 +173,7 @@ void Checkbox::OnMouseLeave() {
 }
 
 bool Checkbox::OnKey(uint32_t vk) {
-    if (vk == kVkSpace && Enabled()) {
+    if (vk == kVkSpace && CanInteract()) {
         Toggle();
         return true;
     }
@@ -181,7 +181,7 @@ bool Checkbox::OnKey(uint32_t vk) {
 }
 
 bool Checkbox::AutomationToggle() {
-    if (!Enabled()) return false;
+    if (!CanInteract()) return false;
     Toggle();
     return true;
 }

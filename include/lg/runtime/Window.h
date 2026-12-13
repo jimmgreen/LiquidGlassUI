@@ -11,6 +11,7 @@
 #pragma once
 #include "Shader.h"
 #include "Tree.h"
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -36,6 +37,8 @@ struct WindowOptions {
     bool popup = false;
     void* owner = nullptr;
     float corner_radius = 0.0f;   // > 0：Win11 圆角（DWMWCP_ROUND）；无边框小窗用
+    void* parent = nullptr;
+    void* frameTarget = nullptr;
 };
 
 // 投递结果：Accepted 仍可能在窗口关闭时被丢弃；Closed 的回调绝不执行。
@@ -68,6 +71,7 @@ public:
     void Show(int show_command = 1 /* SW_SHOWNORMAL */);
     void Close();                // 发 WM_CLOSE（OnClosing 可否决）
     void* NativeHandle() const noexcept { return hwnd_; }
+    void* FrameTarget() const noexcept { return hwnd_ && options_.frameTarget ? options_.frameTarget : hwnd_; }
     float Scale() const noexcept { return scale_; }
     uint32_t Dpi() const noexcept { return dpi_; }
     void Title(std::wstring_view title);
@@ -96,7 +100,7 @@ public:
     bool Active() const noexcept { return active_; }
     // 任意线程 → 本窗口的 UI 线程执行；窗口已销毁则丢弃。投递失败返回 false。
     bool Post(std::function<void()> fn);
-    UiDispatcher Dispatcher() const { return UiDispatcher(alive_); }
+    UiDispatcher Dispatcher() const { return UiDispatcher(alive_.load()); }
 
     // ---- 应用壳 ----
     void Hide();
@@ -151,6 +155,8 @@ public:
 
     // ---- Host ----
     void* HostNativeHandle() const noexcept override { return hwnd_; }
+    void HostInvalidate(const Rect& dirty) override;
+    void HostAnimate(Control* control) override;
     Window* HostWindow() noexcept override { return this; }
     void HostImeCaretChanged() override { SyncImeCaret(); }
     uint32_t HostDragText(std::wstring_view text) override;
@@ -189,9 +195,14 @@ private:
     bool EnsureDevice();
     bool EnsureBackdropLayer();
     void ReleaseBackdropLayer();
-    void DiscardDevice();
+    void DiscardDevice(bool lost = true);
     bool ResizeBuffers();
     void ApplyFrameStyle();
+    void ScheduleHostedFrame();
+    void RenderHostedFrame();
+    bool hosted_rendering_ = false;
+    bool hosted_pending_ = false;
+    bool hosted_timer_ = false;
     Point ClientDip(std::intptr_t lparam) const;
     int NcHitTest(std::intptr_t lparam);
     void ForwardNcMouse(uint32_t msg, std::intptr_t lparam);
@@ -225,6 +236,7 @@ private:
     bool backdrop_dirty_ = false;       // 需要补画一帧（参数 / 尺寸 / 设备变化）
     bool active_ = false;               // WM_ACTIVATE
     int64_t backdrop_last_ = 0;         // 上一帧背景时刻（0 = 未在播放）
+    double backdrop_lag_ = 0.0;        // 定时唤醒相对目标帧时刻的误差（秒），不参与着色器计时
     float backdrop_time_ = 0.0f;
     int backdrop_frames_ = 0;
     std::function<HitZone(Point)> caption_hit_;
@@ -233,7 +245,7 @@ private:
     Signal<uint32_t, std::uintptr_t, std::intptr_t> native_;
     std::vector<Connection> native_keep_;
     Signal<bool> activated_;
-    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::atomic<std::shared_ptr<bool>> alive_{std::make_shared<bool>(true)};
 
     // 应用壳
     bool TreeShortcut(uint32_t vk) override;
@@ -269,10 +281,17 @@ private:
 class App {
 public:
     static bool Init();                          // 幂等；Per-Monitor v2 DPI + COM STA
+    // 宿主管理 DPI、OLE 与消息循环。在其 UI 线程初始化、预检及清理；失败可重试。
+    static bool InitHosted();
+    static bool CanShutdownHosted();
+    static bool ShutdownHosted();
+    static bool HasActiveCallbacks();
+    static bool Hosted() noexcept;
     static bool Ensure() { return Init(); }      // 测试里没有 lg_main 时手动初始化
     static int Run();                            // 直到 Quit 或最后一个窗口关闭
     static void Quit(int code = 0);
     static void Post(std::function<void()> fn);  // 任意线程 → UI 线程执行
+    static std::wstring AddFont(std::span<const std::byte> bytes);
     static std::wstring AddFont(std::wstring_view path);   // 注册字体文件，返回族名（失败为空）
     static bool PumpOnce(bool block);            // 处理一轮消息并渲染需要的帧；无窗口时返回 false（测试用）
 };

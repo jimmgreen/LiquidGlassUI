@@ -11,6 +11,7 @@
 #include <span>
 
 struct ID2D1Bitmap;
+struct ID2D1Bitmap1;
 
 namespace lg {
 
@@ -26,6 +27,9 @@ public:
     // 当前 exe 的 RT_RCDATA 资源（内容为 ICO 字节）。
     static IconImage FromIcoResource(int id);
 
+    // 普通图片只取首帧，复用图标的 WIC 解码和设备重建逻辑。
+    static IconImage FromMemory(std::span<const std::byte> encoded);
+    lg::Size PixelSize() const noexcept;
     bool Empty() const noexcept;
     // 画进 rect（DIP）。
     void Draw(lg::Painter& painter, const lg::Rect& rect) const;
@@ -33,6 +37,10 @@ public:
     ID2D1Bitmap* BitmapFor(lg::Painter& painter, float size) const;
 
 private:
+    friend class GlassHost;
+    // 背景跨窗口共享解码像素，设备位图只由发起上传的宿主持有。
+    ID2D1Bitmap1* CreateBackdropBitmap(lg::Painter& painter) const;
+    static IconImage Decode(std::span<const std::byte> encoded, bool all_frames);
     std::shared_ptr<detail::IconImageData> d_;
 };
 

@@ -24,6 +24,13 @@ public:
         return *this;
     }
 
+    // 单个内容面板至少铺满视口高度，较长时仍按实测高度滚动。默认保持自然高度。
+    ScrollViewer& FillViewport(bool enabled = true) {
+        fill_viewport_ = enabled;
+        Relayout();
+        return *this;
+    }
+
     float OffsetX() const noexcept { return scroll_x_; }
     float OffsetY() const noexcept { return scroll_y_; }
     float ContentWidth() const noexcept { return content_w_; }
@@ -75,6 +82,9 @@ protected:
     void BringIntoView(const Rect& absolute_child, ScrollAlignment align);
     void ScrollAxisTo(float& target, float& scroll, SpringMotion& spring, float value,
                       bool animate);
+    // 绘制与按下、拖动都使用同一行程。派生玻璃滚动条可以留出圆角与双轴交点。
+    virtual ScrollThumb BarThumb(bool vertical, float expand) const noexcept;
+    void DragBar(Point local, const ScrollThumb& thumb, bool animate);
     Rect VerticalTrack() const noexcept;
     Rect HorizontalTrack() const noexcept;
     Color ThumbColor(const Theme& theme) const noexcept;
@@ -82,6 +92,7 @@ protected:
     bool vertical_ = true;
     bool horizontal_ = false;
     bool anchor_enabled_ = true;
+    bool fill_viewport_ = false;
     float content_w_ = 0.0f;
     float content_h_ = 0.0f;
     float scroll_x_ = 0.0f;

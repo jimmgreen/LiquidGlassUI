@@ -241,15 +241,16 @@ void ScrollViewer::PlaceContent() {
         // 仅纵向滚动时内容宽恒等于视口宽：横向无法滚动，更宽只会被裁掉（并把无约束宽度
         // 传给子树，Grid 等按无约束处理后排版错乱）。
         const float w = horizontal_ ? std::max(d.w, content_w_) : absolute_.w;
-        SetChildBounds(Child(i), {-scroll_x_, y, w, d.h});
+        const float h = fill_viewport_ && children_.size() == 1 ? std::max(d.h, absolute_.h) : d.h;
+        SetChildBounds(Child(i), {-scroll_x_, y, w, h});
         const float child_top = y;
-        const float child_bottom = y + d.h;
+        const float child_bottom = y + h;
         if (child_bottom >= -pad && child_top <= absolute_.h + pad) {
             ArrangeChildAt(i);
         } else {
             SyncChildAbsolute(i);
         }
-        y += d.h;
+        y = child_bottom;
     }
     Invalidate();   // 局部重绘：内容位移后视口整块重画
 }
@@ -371,67 +372,42 @@ bool ScrollViewer::OnHWheel(float delta) {
     return true;
 }
 
-void ScrollViewer::OnMouseDown(Point local, uint32_t buttons) {
-    if (!(buttons & 0x0001)) return;   // MK_LBUTTON
-    const Point world{absolute_.x + local.x, absolute_.y + local.y};
-    if (vertical_ && MaxScrollY() > 0.5f && VerticalTrack().Contains(world)) {
-        const ScrollThumb thumb =
-            MakeScrollThumb(absolute_, content_h_, scroll_y_, 1.0f, true);
-        drag_axis_ = 1;
-        if (thumb.visible && thumb.rect.Contains(world)) {
-            drag_grab_ = world.y - thumb.rect.y;
-        } else {
-            const float track = std::max(1.0f, absolute_.h - (thumb.visible ? thumb.rect.h : 20.0f));
-            const float t = Clamp((local.y - (thumb.visible ? thumb.rect.h * 0.5f : 10.0f)) / track,
-                                  0.0f, 1.0f);
-            ScrollToY(t * MaxScrollY());
-            drag_grab_ = thumb.visible ? thumb.rect.h * 0.5f : 10.0f;
-        }
-        Animate();
-        return;
-    }
-    if (horizontal_ && MaxScrollX() > 0.5f && HorizontalTrack().Contains(world)) {
-        const ScrollThumb thumb =
-            MakeScrollThumb(absolute_, content_w_, scroll_x_, 1.0f, false);
-        drag_axis_ = 2;
-        if (thumb.visible && thumb.rect.Contains(world)) {
-            drag_grab_ = world.x - thumb.rect.x;
-        } else {
-            const float track = std::max(1.0f, absolute_.w - (thumb.visible ? thumb.rect.w : 20.0f));
-            const float t = Clamp((local.x - (thumb.visible ? thumb.rect.w * 0.5f : 10.0f)) / track,
-                                  0.0f, 1.0f);
-            ScrollToX(t * MaxScrollX());
-            drag_grab_ = thumb.visible ? thumb.rect.w * 0.5f : 10.0f;
-        }
-        Animate();
-    }
+ScrollThumb ScrollViewer::BarThumb(bool vertical, float expand) const noexcept {
+    return MakeScrollThumb(absolute_, vertical ? content_h_ : content_w_, vertical ? scroll_y_ : scroll_x_, expand, vertical);
 }
 
-void ScrollViewer::OnMouseMove(Point local, uint32_t buttons) {
-    (void)buttons;
-    if (drag_axis_ == 1) {
-        const ScrollThumb thumb =
-            MakeScrollThumb(absolute_, content_h_, scroll_y_, 1.0f, true);
-        const float thumb_h = thumb.visible ? thumb.rect.h : 20.0f;
-        const float track = std::max(1.0f, absolute_.h - thumb_h);
-        const float t = Clamp((local.y - drag_grab_) / track, 0.0f, 1.0f);
-        scroll_y_ = target_y_ = t * MaxScrollY();
-        spring_y_.Snap(scroll_y_);
-        PlaceContent();
-        Invalidate();
-        return;
+void ScrollViewer::OnMouseDown(Point local, uint32_t buttons) {
+    if (!(buttons & kMouseLeft)) return;
+    const Point world{absolute_.x + local.x, absolute_.y + local.y};
+    const bool vertical = vertical_ && MaxScrollY() > 0.5f && VerticalTrack().Contains(world);
+    if (!vertical && !(horizontal_ && MaxScrollX() > 0.5f && HorizontalTrack().Contains(world))) return;
+    const auto thumb = BarThumb(vertical, 1.0f);
+    if (!thumb.visible || thumb.travel <= 0.0f) return;
+    drag_axis_ = vertical ? 1 : 2;
+    // 在扩展命中带中也按长轴保留抓取位置，细滑块不会因为按到描边而突然跳动。
+    const float extent = vertical ? thumb.rect.h : thumb.rect.w;
+    const float grab = vertical ? world.y - thumb.rect.y : world.x - thumb.rect.x;
+    if (grab >= 0 && grab <= extent) {
+        drag_grab_ = grab;
+        if (vertical) ScrollToY(scroll_y_, false);
+        else ScrollToX(scroll_x_, false);
+    } else {
+        drag_grab_ = extent * 0.5f;
+        DragBar(local, thumb, true);
     }
-    if (drag_axis_ == 2) {
-        const ScrollThumb thumb =
-            MakeScrollThumb(absolute_, content_w_, scroll_x_, 1.0f, false);
-        const float thumb_w = thumb.visible ? thumb.rect.w : 20.0f;
-        const float track = std::max(1.0f, absolute_.w - thumb_w);
-        const float t = Clamp((local.x - drag_grab_) / track, 0.0f, 1.0f);
-        scroll_x_ = target_x_ = t * MaxScrollX();
-        spring_x_.Snap(scroll_x_);
-        PlaceContent();
-        Invalidate();
-    }
+    Animate();
+}
+
+void ScrollViewer::OnMouseMove(Point local, uint32_t) {
+    if (drag_axis_) DragBar(local, BarThumb(drag_axis_ == 1, 1.0f), false);
+}
+
+void ScrollViewer::DragBar(Point local, const ScrollThumb& thumb, bool animate) {
+    if (!thumb.visible || thumb.travel <= 0.0f) return;
+    const bool vertical = drag_axis_ == 1;
+    const float t = Clamp(((vertical ? local.y : local.x) - thumb.inset - drag_grab_) / thumb.travel, 0.0f, 1.0f);
+    if (vertical) ScrollToY(t * MaxScrollY(), animate);
+    else ScrollToX(t * MaxScrollX(), animate);
 }
 
 void ScrollViewer::OnMouseUp(Point, uint32_t) {
@@ -489,12 +465,12 @@ void ScrollViewer::DrawOverlay(Painter& painter, const Theme& theme) {
     color.a *= thumb_alpha_;
     if (color.a <= 0.004f) return;
     if (vertical_) {
-        painter.DrawScrollThumb(MakeScrollThumb(absolute_, content_h_, scroll_y_, expand_t_, true),
+        painter.DrawScrollThumb(BarThumb(true, expand_t_),
                                 color);
     }
     if (horizontal_) {
         painter.DrawScrollThumb(
-            MakeScrollThumb(absolute_, content_w_, scroll_x_, expand_t_, false), color);
+            BarThumb(false, expand_t_), color);
     }
 }
 

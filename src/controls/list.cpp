@@ -1,5 +1,6 @@
 // list.cpp —— lg::List：虚拟化玻璃列表。选中胶囊与 Tabs 同一套透镜（静止磨砂高亮 ↔ 行进中的清透透镜）。
 #include "lg/List.h"
+#include "engine/typography.h"
 #include "lg/Type.h"
 #include "lg/Draw.h"
 #include "lg/Glass.h"
@@ -35,8 +36,15 @@ namespace detail {
 
 struct ListRow {
     ListItem item;
+    std::wstring group;
+    int data = -1;
+    bool header = false, grouped = false, expanded = true;
+};
+
+struct RowText {
+    int view = -1;
+    uint32_t font_generation = 0;
     TextRun title, detail, trail;
-    bool laid = false;
 };
 
 class ListBody : public GlassOf<ListBody> {
@@ -45,7 +53,13 @@ class ListBody : public GlassOf<ListBody> {
 public:
     explicit ListBody(List& owner) : owner_(owner) {}
 
-    std::vector<std::unique_ptr<ListRow>> rows;
+    std::vector<std::unique_ptr<ListRow>> entries;
+    std::vector<ListRow*> rows;
+    std::vector<int> positions;   // 数据行 → 可见行，折叠时为 -1
+    std::vector<RowText> text{1};
+    int down = -1;
+    bool on_click = false, two_lines = false, command_style = false;
+    std::function<void(std::wstring_view, bool)> on_expand;
     int selected = -1;
     float row_h = 0.0f;
     lg::Icon empty_icon = lg::Icon::None;
@@ -56,18 +70,70 @@ public:
 
     float RowH() const noexcept {
         if (row_h > 0.0f) return row_h;
-        for (const auto& r : rows) {
-            if (!r->item.detail.empty()) return kRow2;
-        }
-        return kRow1;
+        return two_lines ? kRow2 : kRow1;
+    }
+
+    float RowsHeight() const noexcept {
+        return rows.empty() ? 1.0f : RowH() * static_cast<float>(rows.size()) + 8.0f;
     }
 
     void Repaint() { Invalidate(); }
 
+    void Append(ListItem item, const ListGroup* group = nullptr, bool header = false) {
+        auto r = std::make_unique<ListRow>();
+        r->item = std::move(item);
+        r->header = header;
+        r->grouped = group != nullptr;
+        if (group && header) {
+            r->group = group->id;
+            r->expanded = group->expanded;
+        }
+        if (!header) {
+            r->data = static_cast<int>(positions.size());
+            positions.push_back(!group || group->expanded ? static_cast<int>(rows.size()) : -1);
+        }
+        if (!r->item.detail.empty()) two_lines = true;
+        entries.push_back(std::move(r));
+        if (header || !group || group->expanded) rows.push_back(entries.back().get());
+    }
+
+    void Expand(ListRow& header, bool open) {
+        if (header.expanded == open) return;
+        header.expanded = open;
+        header.item.icon = open ? Icon::ChevronDown : Icon::ChevronRight;
+        // 折叠时只重建双向索引，原始数据行号不变。
+        ListRow* old = selected >= 0 ? rows[selected] : nullptr;
+        rows.clear();
+        for (auto& slot : text) slot.view = -1;
+        selected = down = pending_reveal_ = -1;
+        bool show = true;
+        for (auto& row : entries) {
+            if (row->header) show = row->expanded;
+            const bool visible = show || row->header || !row->grouped;
+            if (!row->header) positions[row->data] = visible ? static_cast<int>(rows.size()) : -1;
+            if (!visible) continue;
+            if (row.get() == old) selected = static_cast<int>(rows.size());
+            rows.push_back(row.get());
+        }
+        Changed();
+        if (auto fire = on_expand) {
+            const auto id = header.group;
+            fire(id, open);
+        }
+    }
+
+    void Activate(int index) {
+        if (index < 0 || index >= static_cast<int>(rows.size())) return;
+        auto& entry = *rows[index];
+        if (entry.header) Expand(entry, !entry.expanded);
+        else if (auto fire = on_activate) fire(index);
+    }
+
     // 只滚列表自己的视口（EnsureVisible 会一路冒泡把外层页面也滚走）。未排版时记下，排版后再滚。
     void Reveal(int index, bool animate) {
         const float vh = owner_.AbsoluteBounds().h;
-        if (vh < 1.0f) {
+        // 分组过滤后可能在新一轮 Measure 前就恢复了选择。此时旧滚动范围会截掉目标位置。
+        if (vh < 1.0f || std::fabs(owner_.ContentHeight() - RowsHeight()) > 0.5f) {
             pending_reveal_ = index;
             return;
         }
@@ -80,6 +146,7 @@ public:
     }
 
     void Changed() {
+        ClearRowTip();
         if (selected >= static_cast<int>(rows.size())) selected = static_cast<int>(rows.size()) - 1;
         active_ = false;
         RelayoutParent();
@@ -91,6 +158,7 @@ public:
         index = n == 0 ? -1 : std::clamp(index, -1, n - 1);
         if (index == selected) return;
         const int before = selected;
+        pending_reveal_ = -1;
         selected = index;
         if (index >= 0) {
             const float h = RowH();
@@ -104,22 +172,40 @@ public:
         }
         Animate();
         Invalidate();
-        if (on_select) on_select(selected);
+        if (auto fire = on_select) fire(selected);
     }
 
 protected:
     lg::Size Measure(lg::Size available, const lg::Theme&) override {
         const float w = available.w < 1e5f ? available.w : 320.0f;
-        if (rows.empty()) return {w, 1.0f};   // 空状态画在列表视口正中，不占内容高度（不出滚动条；1 DIP 免被裁掉）
-        return {w, RowH() * static_cast<float>(rows.size()) + 8.0f};
+        return {w, RowsHeight()};  // 空状态只占 1 DIP，免被裁掉。
     }
 
     void Arrange(const lg::Rect& absolute) override {
+        if (absolute.w != AbsoluteBounds().w || absolute.y != AbsoluteBounds().y) ClearRowTip();
         lg::ControlOf<ListBody>::Arrange(absolute);
         if (pending_reveal_ >= 0 && owner_.AbsoluteBounds().h >= 1.0f) Reveal(pending_reveal_, false);
     }
 
+    void OnMouseMove(lg::Point local, uint32_t buttons) override {
+        GlassOf::OnMouseMove(local, buttons);
+        const int i = RowAt(local.y);
+        if (i == tip_row_) return;
+        ClearRowTip();
+        if (i < 0 || !rows[i]->grouped) return;
+        auto& r = *rows[i];
+        const auto layout = LayoutRow(i, r);
+        if (!layout.trim && (layout.trail_visible || r.item.trailing.empty())) return;
+        tip_row_ = i;
+        ToolTip(r.item.trailing.empty() ? r.item.title : r.item.title + L"  ·  " + r.item.trailing);
+    }
+
+    lg::Rect ToolTipAnchor() const override {
+        return tip_row_ >= 0 ? CapsuleRect(tip_row_) : AbsoluteBounds();
+    }
+
     void OnMouseLeave() override {
+        ClearRowTip();
         GlassOf::OnMouseLeave();
         Animate();
     }
@@ -128,18 +214,23 @@ protected:
         if (!owner_.HasFocus()) owner_.Focus();   // 焦点给列表本身（视口大小），键盘随后可用
         const int i = RowAt(local.y);
         if (i < 0) return;
-        Select(i, true);
+        down = i;
         const lg::Rect lr = CapsuleRect(i);
         BeginPress(local, lr, false);   // 按住：胶囊里亮一束白光（LIGHT）
+        Select(i, true);
     }
 
-    void OnMouseUp(lg::Point, uint32_t) override {
+    void OnMouseUp(lg::Point local, uint32_t) override {
         if (pressed_) EndPress();
+        const int i = down;
+        down = -1;
+        if (i >= 0 && RowAt(local.y) == i && local.x >= 0 && local.x < AbsoluteBounds().w &&
+            (on_click || rows[i]->header)) Activate(i);
     }
 
     void OnMouseDoubleClick(lg::Point local) override {
         const int i = RowAt(local.y);
-        if (i >= 0 && on_activate) on_activate(i);
+        if (i >= 0 && !on_click && !rows[i]->header) Activate(i);
     }
 
     bool Key(uint32_t vk) {
@@ -154,9 +245,13 @@ protected:
         case kVkEnd: Select(n - 1, true); return true;
         case kVkPrior: Select(std::max(0, cur - page), true); return true;
         case kVkNext: Select(std::min(n - 1, std::max(0, cur) + page), true); return true;
+        case 0x25: case 0x27:
+            if (cur < 0 || !rows[cur]->header) return false;
+            Expand(*rows[cur], vk == 0x27);
+            return true;
         case kVkReturn:
-            if (selected >= 0 && on_activate) on_activate(selected);
-            return selected >= 0;
+            if (cur >= 0) Activate(cur);
+            return cur >= 0;
         default: return false;
         }
     }
@@ -196,6 +291,12 @@ protected:
     void Draw(lg::Painter& painter, const lg::Theme& theme) override { PaintRows(painter, theme, false); }
 
 private:
+    void ClearRowTip() {
+        if (tip_row_ < 0) return;
+        tip_row_ = -1;
+        ToolTip(L"");
+    }
+
     int RowAt(float local_y) const {
         const float h = RowH();
         const int i = static_cast<int>(std::floor((local_y - 4.0f) / h));
@@ -210,9 +311,15 @@ private:
     }
 
     // 选中胶囊色（静止与透镜同色，落位交接无跳变）。暗页须不透明：半透明透镜会透出下面未弯折的字（重影）。
-    lg::Color SelColor(bool dark) const noexcept {
+    lg::Color SelColor(const lg::PageColors& page) const noexcept {
         if (tint.a > 0.0f) return tint;
-        return dark ? lg::Color{0.235f, 0.235f, 0.243f, 1.0f} : lg::Color{1.0f, 1.0f, 1.0f, 1.0f};
+        if (command_style) {
+            const float amount = page.dark ? 0.33f : 0.08f;
+            return {kit::Lerp(page.surface.r, page.ring.r, amount),
+                    kit::Lerp(page.surface.g, page.ring.g, amount),
+                    kit::Lerp(page.surface.b, page.ring.b, amount), 1.0f};
+        }
+        return page.dark ? lg::Color{0.235f, 0.235f, 0.243f, 1.0f} : lg::Color{1.0f, 1.0f, 1.0f, 1.0f};
     }
 
     float RightInset() const {
@@ -239,39 +346,62 @@ private:
 
     // 一行的内容位置。
     struct Layout {
+        RowText& runs;
         lg::Rect icon;
         lg::Point title, detail, trail;
         lg::Rect title_box;
+        bool trim = false, trail_visible = false;
     };
     Layout LayoutRow(int index, ListRow& r) {
-        if (!r.laid) {
-            r.title.Set(r.item.title, kTitle, 500);
-            r.detail.Set(r.item.detail, kSmall, 400);
-            r.trail.Set(r.item.trailing, kSmall, 500);
-            r.laid = true;
+        Layout l{text[static_cast<size_t>(index) % text.size()]};
+        const uint32_t generation = engine::FontGeneration();
+        if (l.runs.view != index || l.runs.font_generation != generation) {
+            l.runs.title.Set(r.item.title, kTitle, r.header ? 600 : 500);
+            l.runs.detail.Set(r.item.detail, kSmall, 400);
+            l.runs.trail.Set(r.item.trailing, kSmall, 500);
+            l.runs.view = index;
+            l.runs.font_generation = generation;
         }
         const lg::Rect c = CapsuleRect(index);
-        Layout l;
-        float x = c.x + kPadX;
+        // 停靠窄栏先收紧装饰间距，再按每行真实字宽决定尾注能否同排。
+        const bool tight = r.grouped && c.w < 232.0f;
+        const float pad = tight ? 7.0f : kPadX;
+        float x = c.x + pad;
         const float cy = c.y + c.h * 0.5f;
-        if (r.item.icon != lg::Icon::None || !r.item.image.Empty()) {
+        if (!r.header && r.grouped) x += tight ? 6.0f : 14.0f;
+        if (r.item.draw_icon || r.item.icon != lg::Icon::None || !r.item.image.Empty()) {
             l.icon = {x, std::round(cy - kIcon * 0.5f), kIcon, kIcon};
-            x += kIcon + kIconGap;
+            x += kIcon + (tight ? 6.0f : kIconGap);
         }
-        const lg::Size ts = r.title.Size();
-        const float tw = r.trail.Empty() ? 0.0f : std::ceil(r.trail.Size().w);
-        const float right = c.Right() - kPadX;
+        const lg::Size ts = l.runs.title.Size();
+        const float right = c.Right() - pad;
+        const float gap = tight ? 6.0f : 12.0f;
+        const float tw = std::ceil(l.runs.trail.Size().w);
+        l.trail_visible = !l.runs.trail.Empty() && (!r.grouped || right - x >= std::ceil(ts.w) + gap + tw);
         if (r.item.detail.empty()) {
             l.title = {std::round(x), std::round(cy - ts.h * 0.5f)};
         } else {
-            const lg::Size ds = r.detail.Size();
+            const lg::Size ds = l.runs.detail.Size();
             const float total = ts.h + 2.0f + ds.h;
             l.title = {std::round(x), std::round(cy - total * 0.5f)};
             l.detail = {std::round(x), std::round(cy - total * 0.5f + ts.h + 2.0f)};
         }
-        l.title_box = {l.title.x, l.title.y, std::min(ts.w, std::max(0.0f, right - tw - 12.0f - x)), ts.h};
-        l.trail = {std::round(right - tw), std::round(cy - r.trail.Size().h * 0.5f)};
+        l.trail = {std::round(right - (l.trail_visible ? tw : 0.0f)), std::round(cy - l.runs.trail.Size().h * 0.5f)};
+        const float room = std::max(0.0f, l.trail.x - l.title.x - (l.trail_visible || !r.grouped ? gap : 0.0f));
+        l.title_box = {l.title.x, l.title.y, std::min(ts.w, room), ts.h};
+        l.trim = r.grouped && ts.w > room + 0.5f;
         return l;
+    }
+
+    // 窄到连标题都放不下时，用画笔原有的 DirectWrite 整字省略，保留原文供 UIA 和提示读取。
+    static void PaintTitle(lg::Painter& painter, ListRow& r, const Layout& l, lg::Color ink,
+                           lg::Color back, bool prepare) {
+        if (l.trim) {
+            const auto role = r.header ? TextRole::BodyStrong : TextRole::Body;
+            if (prepare) painter.PrepareText(r.item.title, l.title_box, role, ink);
+            else painter.DrawText(r.item.title, l.title_box, role, ink);
+        } else if (prepare) l.runs.title.Prepare(painter, l.title, ink, back);
+        else l.runs.title.Draw(painter, l.title, ink, back);
     }
 
     void PaintEmpty(lg::Painter& painter, const lg::Theme& theme, bool prepare) {
@@ -280,6 +410,11 @@ private:
         empty_title_run.Set(empty_title, type::kBody, type::kSemibold);
         empty_hint_run.Set(empty_hint, type::kCaption, type::kRegular);
         const float block = kBead + 14.0f + empty_title_run.Size().h + (empty_hint.empty() ? 0.0f : 4.0f + empty_hint_run.Size().h);
+        if (v.h < block) {
+            if (prepare) painter.PrepareText(empty_title, v, TextRole::BodyStrong, p.foreground, Align::Center);
+            else painter.DrawText(empty_title, v, TextRole::BodyStrong, p.foreground, Align::Center);
+            return;
+        }
         const float top = std::round(v.y + (v.h - block) * 0.5f);
         const float cx = v.x + v.w * 0.5f;
         const lg::Rect bead{std::round(cx - kBead * 0.5f), top, kBead, kBead};
@@ -322,6 +457,8 @@ private:
         const lg::Rect v = owner_.AbsoluteBounds();
         const float h = RowH();
         const int n = static_cast<int>(rows.size());
+        // 可见行、上下各一行预绘和边缘半行。滚动一行只替换一个文字槽。
+        text.resize(std::min(n, static_cast<int>(std::ceil(v.h / h)) + 3));
         const int first = std::clamp(static_cast<int>(std::floor((v.y - a.y - 4.0f) / h)) - 1, 0, n);
         const int last = std::clamp(static_cast<int>(std::ceil((v.Bottom() - a.y - 4.0f) / h)) + 1, 0, n);
         const lg::Color ink = p.foreground;
@@ -330,6 +467,11 @@ private:
         lg::Color faint = p.foreground;
         faint.a *= dark ? 0.44f : 0.42f;
         const lg::Color back = p.stage;
+        const bool accent = command_style && tint.a <= 0.0f;
+        if (command_style) {
+            muted.a = dark ? 0.82f : 0.78f;
+            faint.a = dark ? 0.68f : 0.62f;
+        }
 
         const bool lens = active_ && selected >= 0;
         const float pc = lens ? kit::Saturate(lp_.x) : 0.0f;
@@ -343,16 +485,32 @@ private:
                 if (hot != selected || lens) {
                     const lg::Rect hr{a.x + kInsetX, a.y + hy_.x - (h - kInsetY * 2.0f) * 0.5f, a.w - kInsetX - RightInset(), h - kInsetY * 2.0f};
                     const lg::Color hc = dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.06f * ha} : lg::Color{0.0f, 0.0f, 0.0f, 0.045f * ha};
-                    painter.FillRoundedRect(hr, kRadius, hc);
+                    if (command_style) {
+                        const lg::Color top{1, 1, 1, (dark ? 0.13f : 0.63f) * ha};
+                        const auto edge = dark ? ink : p.muted_fg;
+                        const lg::Color bottom{edge.r, edge.g, edge.b, (dark ? 0.055f : 0.08f) * ha};
+                        painter.FillRoundedRectLinear(hr, kRadius, top, bottom);
+                        painter.StrokeRoundedRect(hr, kRadius, {ink.r, ink.g, ink.b, p.border.a * ha}, 0.75f);
+                    } else painter.FillRoundedRect(hr, kRadius, hc);
                 }
             }
             // 选中（静止）：凸起的磨砂胶囊——细投影 + 实色高光 + 0.5px 边。
             if (selected >= 0 && !lens && selected >= first - 1 && selected <= last) {
                 const lg::Rect sr = CapsuleRect(selected);
-                const lg::Color fill = SelColor(dark);
+                const lg::Color fill = SelColor(p);
                 DrawBoxShadow(painter, sr, kRadius, 2.0f, 8.0f, {0.0f, 0.0f, 0.0f, dark ? 0.35f : 0.10f});
                 painter.FillRoundedRect(sr, kRadius, fill);
-                painter.StrokeRoundedRect(sr, kRadius, dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.10f} : lg::Color{0.0f, 0.0f, 0.0f, 0.05f}, 0.5f);
+                if (accent) {
+                    const lg::Color top{1, 1, 1, dark ? 0.07f : 0.55f};
+                    const lg::Color base{p.ring.r, p.ring.g, p.ring.b, dark ? 0.17f : 0.09f};
+                    painter.FillRoundedRectLinear(sr, kRadius, top, base);
+                    painter.StrokeRoundedRect(sr, kRadius, {base.r, base.g, base.b, dark ? 0.52f : 0.33f}, 0.9f);
+                    const float bar = std::min(16.0f, sr.h * 0.55f);
+                    if (sr.w > 14 && bar > 0)
+                        painter.FillRoundedRect({sr.x + 4, sr.y + (sr.h - bar) * 0.5f, 3, bar}, 1.5f, p.ring);
+                } else {
+                    painter.StrokeRoundedRect(sr, kRadius, dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.10f} : lg::Color{0.0f, 0.0f, 0.0f, 0.05f}, 0.5f);
+                }
             }
         }
 
@@ -364,24 +522,39 @@ private:
             const bool sel_tinted = on_tint && i == selected && !lens;
             const lg::Color ti = sel_tinted ? lg::Color{1.0f, 1.0f, 1.0f, 1.0f} : ink;
             const lg::Color di = sel_tinted ? lg::Color{1.0f, 1.0f, 1.0f, 0.8f} : muted;
-            const lg::Color fi = sel_tinted ? lg::Color{1.0f, 1.0f, 1.0f, 0.7f} : faint;
+            const bool current = accent && i == selected && !lens;
+            const lg::Color fi = sel_tinted ? lg::Color{1.0f, 1.0f, 1.0f, 0.7f} : (current ? ink : faint);
             if (prepare) {
-                r.title.Prepare(painter, l.title, ti, back);
-                if (!r.detail.Empty()) r.detail.Prepare(painter, l.detail, di, back);
-                if (!r.trail.Empty()) r.trail.Prepare(painter, l.trail, fi, back);
+                if (r.item.draw_icon) r.item.draw_icon(painter, theme, l.icon, true);
+                PaintTitle(painter, r, l, ti, back, true);
+                if (!l.runs.detail.Empty()) l.runs.detail.Prepare(painter, l.detail, di, back);
+                if (l.trail_visible) l.runs.trail.Prepare(painter, l.trail, fi, back);
                 continue;
             }
-            if (!r.item.image.Empty()) r.item.image.Draw(painter, l.icon);
-            else if (r.item.icon != lg::Icon::None) DrawIcon(painter, r.item.icon, l.icon, sel_tinted ? ti : muted);
+            // 只在组头与当前命令上托起尾注。窄栏沿用标题优先的测量结果。
+            if (command_style && r.grouped && l.trail_visible && (r.header || current)) {
+                const auto c = CapsuleRect(i);
+                const float cy = c.y + c.h * 0.5f;
+                const auto size = l.runs.trail.Size();
+                if (r.header && l.trail.x - l.title_box.Right() > 32.0f)
+                    painter.DrawLine({l.title_box.Right() + 10, cy}, {l.trail.x - 16, cy}, p.border_strong, 0.8f);
+                if (c.h >= 22 && l.trail.x - l.title_box.Right() >= 10.0f) {
+                    const lg::Rect tag{l.trail.x - 6, cy - 10, size.w + 12, 20};
+                    painter.FillRoundedRect(tag, 7, current ? lg::Color{p.ring.r, p.ring.g, p.ring.b, dark ? 0.24f : 0.13f} : p.border);
+                }
+            }
+            if (r.item.draw_icon) r.item.draw_icon(painter, theme, l.icon, false);
+            else if (!r.item.image.Empty()) r.item.image.Draw(painter, l.icon);
+            else if (r.item.icon != lg::Icon::None) DrawIcon(painter, r.item.icon, l.icon, sel_tinted ? ti : (current ? ink : muted));
             painter.PushClip({l.title.x, a.y, std::max(0.0f, l.title_box.w), a.h});
-            r.title.Draw(painter, l.title, ti, back);
+            PaintTitle(painter, r, l, ti, back, false);
             painter.PopClip();
-            if (!r.detail.Empty()) {
+            if (!l.runs.detail.Empty()) {
                 painter.PushClip({l.detail.x, a.y, std::max(0.0f, l.trail.x - 12.0f - l.detail.x), a.h});
-                r.detail.Draw(painter, l.detail, di, back);
+                l.runs.detail.Draw(painter, l.detail, di, back);
                 painter.PopClip();
             }
-            if (!r.trail.Empty()) r.trail.Draw(painter, l.trail, fi, back);
+            if (l.trail_visible) l.runs.trail.Draw(painter, l.trail, fi, back);
         }
         if (prepare) return;
 
@@ -394,11 +567,11 @@ private:
                 ListRow& r = *rows[static_cast<size_t>(i)];
                 const Layout l = LayoutRow(i, r);
                 if (l.title_box.y > lr.Bottom() + h) break;
-                const lg::Size ts = r.title.Size();
+                const lg::Size ts = l.runs.title.Size();
                 GlassOverlay t{OverlayKind::Text, {l.title.x, l.title.y, ts.w, ts.h}, 0.0f, ink};
                 t.text = r.item.title;
                 t.font_size = kTitle;
-                t.font_weight = 500;
+                t.font_weight = r.header ? 600 : 500;
                 t.clip = {l.title_box.x, l.title_box.y - 2.0f, l.title_box.w, l.title_box.h + 4.0f};
                 layers[k++] = t;
                 if (!r.item.image.Empty()) {
@@ -411,8 +584,8 @@ private:
                     ic.icon = r.item.icon;
                     layers[k++] = ic;
                 }
-                if (!r.detail.Empty() && k < kMaxGlassOverlays) {
-                    const lg::Size ds = r.detail.Size();
+                if (!l.runs.detail.Empty() && k < kMaxGlassOverlays) {
+                    const lg::Size ds = l.runs.detail.Size();
                     GlassOverlay d{OverlayKind::Text, {l.detail.x, l.detail.y, ds.w, ds.h}, 0.0f, muted};
                     d.text = r.item.detail;
                     d.font_size = kSmall;
@@ -420,8 +593,8 @@ private:
                     d.clip = {l.detail.x, l.detail.y - 2.0f, std::max(0.0f, l.trail.x - 12.0f - l.detail.x), ds.h + 4.0f};
                     layers[k++] = d;
                 }
-                if (!r.trail.Empty() && k < kMaxGlassOverlays) {
-                    const lg::Size rs = r.trail.Size();
+                if (l.trail_visible && k < kMaxGlassOverlays) {
+                    const lg::Size rs = l.runs.trail.Size();
                     GlassOverlay t2{OverlayKind::Text, {l.trail.x, l.trail.y, rs.w, rs.h}, 0.0f, faint};
                     t2.text = r.item.trailing;
                     t2.font_size = kSmall;
@@ -455,7 +628,7 @@ private:
             L.top_base = 0.02f * pc;
             L.fresnel = 0.02f;
             L.runtime_palette = false;
-            const lg::Color hl = SelColor(dark);
+            const lg::Color hl = SelColor(p);
             GlassPaint g;
             g.shape = {lr, std::min(kRadius * (1.0f + 0.4f * pc), lr.h * 0.5f)};
             g.material = ResolveMaterial();
@@ -481,11 +654,12 @@ private:
                     ListRow& r = *rows[static_cast<size_t>(i)];
                     const Layout l = LayoutRow(i, r);
                     const lg::Color fc{ink.r, ink.g, ink.b, ink.a * front};
-                    if (!r.item.image.Empty()) r.item.image.Draw(painter, l.icon);
+                    if (r.item.draw_icon) r.item.draw_icon(painter, theme, l.icon, false);
+                    else if (!r.item.image.Empty()) r.item.image.Draw(painter, l.icon);
                     else if (r.item.icon != lg::Icon::None) DrawIcon(painter, r.item.icon, l.icon, {muted.r, muted.g, muted.b, muted.a * front});
-                    r.title.Draw(painter, l.title, fc, back);
-                    if (!r.detail.Empty()) r.detail.Draw(painter, l.detail, {muted.r, muted.g, muted.b, muted.a * front}, back);
-                    if (!r.trail.Empty()) r.trail.Draw(painter, l.trail, {faint.r, faint.g, faint.b, faint.a * front}, back);
+                    PaintTitle(painter, r, l, fc, back, false);
+                    if (!l.runs.detail.Empty()) l.runs.detail.Draw(painter, l.detail, {muted.r, muted.g, muted.b, muted.a * front}, back);
+                    if (l.trail_visible) l.runs.trail.Draw(painter, l.trail, {faint.r, faint.g, faint.b, faint.a * front}, back);
                 }
                 painter.PopRoundedClip();
             }
@@ -497,13 +671,18 @@ private:
     bool active_ = false;
     bool was_traveling_ = false;
     int pending_reveal_ = -1;
+    int tip_row_ = -1;
     kit::Spring my_{}, mh_{}, lp_{};
     kit::Spring hy_{}, ha_{};   // 悬停胶囊：纵向位置、不透明度
 };
 
 }  // namespace detail
 
-List::List() { body_ = &static_cast<lg::ScrollViewer&>(*this).Add<detail::ListBody>(*this); }
+List::List() {
+    // 虚拟列表只有一个贯穿全部行的子控件。锚定它会在排版结束时抵消 Reveal 的滚动。
+    AnchorEnabled(false);
+    body_ = &static_cast<lg::ScrollViewer&>(*this).Add<detail::ListBody>(*this);
+}
 
 List::~List() = default;
 
@@ -533,21 +712,62 @@ std::wstring List::AutomationItemName(int index) const {
 }
 
 List& List::Items(std::vector<ListItem> items) {
-    body_->rows.clear();
+    const int old = SelectedDataIndex();
+    Clear();
+    body_->entries.reserve(items.size());
+    body_->positions.reserve(items.size());
     body_->rows.reserve(items.size());
-    for (auto& it : items) {
-        auto r = std::make_unique<detail::ListRow>();
-        r->item = std::move(it);
-        body_->rows.push_back(std::move(r));
+    for (auto& it : items) body_->Append(std::move(it));
+    body_->selected = old;
+    body_->Changed();
+    return *this;
+}
+
+List& List::Groups(std::vector<ListGroup> groups) {
+    Clear();
+    size_t count = 0;
+    for (const auto& group : groups) count += group.items.size();
+    body_->entries.reserve(count + groups.size());
+    body_->rows.reserve(count + groups.size());
+    body_->positions.reserve(count);
+    for (auto& group : groups) {
+        const auto icon = group.expanded ? Icon::ChevronDown : Icon::ChevronRight;
+        body_->Append({icon, group.title, {}, std::to_wstring(group.items.size())}, &group, true);
+        for (auto& item : group.items) body_->Append(std::move(item), &group);
     }
     body_->Changed();
     return *this;
 }
 
+List& List::ExpandGroup(std::wstring_view id, bool expanded) {
+    for (const auto& r : body_->entries) {
+        if (r->header && r->group == id) { body_->Expand(*r, expanded); break; }
+    }
+    return *this;
+}
+
+bool List::GroupExpanded(std::wstring_view id) const {
+    for (const auto& r : body_->entries) if (r->header && r->group == id) return r->expanded;
+    return false;
+}
+
+int List::DataIndex(int view) const noexcept {
+    return view >= 0 && view < static_cast<int>(Count()) ? body_->rows[view]->data : -1;
+}
+
+int List::ViewIndex(int data) const noexcept {
+    return data >= 0 && static_cast<size_t>(data) < body_->positions.size() ? body_->positions[data] : -1;
+}
+
+List& List::ActivateOnClick(bool enabled) { body_->on_click = enabled; return *this; }
+
+List& List::OnGroupExpanded(std::function<void(std::wstring_view, bool)> fn) {
+    body_->on_expand = std::move(fn);
+    return *this;
+}
+
 List& List::Add(ListItem item) {
-    auto r = std::make_unique<detail::ListRow>();
-    r->item = std::move(item);
-    body_->rows.push_back(std::move(r));
+    body_->Append(std::move(item));
     body_->Changed();
     return *this;
 }
@@ -558,7 +778,12 @@ List& List::Add(lg::Icon icon, std::wstring_view title, std::wstring_view detail
 
 List& List::Clear() {
     body_->rows.clear();
-    body_->selected = -1;
+    body_->entries.clear();
+    body_->positions.clear();
+    body_->text.clear();
+    body_->text.resize(1);
+    body_->two_lines = false;
+    body_->selected = body_->down = body_->pending_reveal_ = -1;
     body_->Changed();
     return *this;
 }
@@ -591,6 +816,14 @@ List& List::Empty(lg::Icon icon, std::wstring_view title, std::wstring_view hint
 List& List::SelectionTint(lg::Color color) {
     body_->tint = color;
     body_->Repaint();
+    return *this;
+}
+
+List& List::CommandStyle(bool enabled) {
+    if (body_->command_style != enabled) {
+        body_->command_style = enabled;
+        body_->Repaint();
+    }
     return *this;
 }
 

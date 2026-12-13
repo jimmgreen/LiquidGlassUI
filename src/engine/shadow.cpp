@@ -5,6 +5,7 @@
 // 离屏绘制用同一设备上的第二个设备上下文，不碰主 dc 的目标与裁剪栈。
 #include "lg/Draw.h"
 #include "lg/Core.h"
+#include "runtime/hosted.h"
 #include <d2d1_3.h>
 #include <d2d1effects.h>
 #include <wrl/client.h>
@@ -44,8 +45,8 @@ struct ShadowCache {
 };
 
 ShadowCache& Cache() {
-    static ShadowCache cache;
-    return cache;
+    static rt::detail::UiCache<ShadowCache> storage;
+    return storage.Get();
 }
 
 uint64_t Mix(uint64_t h, uint64_t v) noexcept {

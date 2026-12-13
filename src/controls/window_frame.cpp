@@ -10,6 +10,7 @@
 #include <windowsx.h>
 #include "lg/Type.h"
 #include "lg/WindowFrame.h"
+#include "runtime/hosted.h"
 #include "lg/Glass.h"
 #include "lg/GlassPaint.h"
 #include "lg/Material.h"
@@ -71,6 +72,7 @@ struct FrameHook {
 // 窗口过程钩子：只改 WM_NCHITTEST（HTCLIENT → HTCAPTION）与标题区双击，其余原样交回。
 struct FrameHookAccess {
     static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        rt::detail::NativeCallback callback;
         auto* hook = static_cast<FrameHook*>(GetPropW(h, kHookProp));
         if (!hook) return DefWindowProcW(h, m, w, l);
         const WNDPROC prev = hook->prev;
@@ -316,7 +318,7 @@ WindowFrame::WindowFrame(lg::Window& window) : win_(window) {
     content_->Spacing(8.0f).AlignCross(lg::Row::CrossAlign::Center);
     buttons_ = &Add<detail::CaptionButtons>(*this);
     HWND h = static_cast<HWND>(win_.NativeHandle());
-    maximized_ = h && IsZoomed(h);
+    maximized_ = win_.Maximized();
     if (h) {
         auto* hook = static_cast<FrameHook*>(GetPropW(h, kHookProp));
         if (!hook) {
@@ -335,7 +337,7 @@ WindowFrame::WindowFrame(lg::Window& window) : win_(window) {
     });
     native_ = win_.BindNativeMessage([this](uint32_t msg, std::uintptr_t wp, std::intptr_t) {
         if (msg != WM_SIZE) return;
-        const bool m = wp == SIZE_MAXIMIZED;
+        const bool m = win_.FrameTarget() != win_.NativeHandle() ? win_.Maximized() : wp == SIZE_MAXIMIZED;
         if (m != maximized_) {
             maximized_ = m;
             buttons_->Repaint();
@@ -349,6 +351,7 @@ WindowFrame::~WindowFrame() {
 }
 
 bool WindowFrame::DragAt(lg::Point p) const {
+    if (win_.ModalRoot()) return false;
     const lg::Control* root = this;
     for (const lg::Control* c = this; c; c = c->Parent()) {
         if (!c->Visible() || !c->Enabled()) return false;   // 全屏收起框等
@@ -408,12 +411,12 @@ WindowFrame& WindowFrame::OnClose(std::function<bool()> fn) {
 }
 
 void WindowFrame::Minimize() {
-    if (HWND h = static_cast<HWND>(win_.NativeHandle())) ShowWindow(h, SW_MINIMIZE);
+    win_.Minimize();
 }
 
 void WindowFrame::ToggleMaximize() {
     if (!buttons_->show[kMax]) return;
-    if (HWND h = static_cast<HWND>(win_.NativeHandle())) ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+    win_.ToggleMaximize();
 }
 
 void WindowFrame::Close() {
@@ -478,7 +481,7 @@ void WindowFrame::Draw(lg::Painter& painter, const lg::Theme& theme) {
 
 void WindowFrame::OnMouseDown(lg::Point, uint32_t) {
     // 空白处按下：交给系统的标题栏拖动（移动、贴边分屏、拖离最大化都由系统完成）。
-    HWND h = static_cast<HWND>(win_.NativeHandle());
+    HWND h = static_cast<HWND>(win_.FrameTarget());
     if (!h) return;
     // 正常情况下空白处已被 WM_NCHITTEST 报成标题栏、走不到这里；兜底时带上真实屏幕坐标。
     const DWORD pos = GetMessagePos();

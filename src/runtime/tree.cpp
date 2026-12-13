@@ -15,6 +15,7 @@ Tree::Tree() : theme_(MakeTheme()) {}
 
 Tree::~Tree() {
     // 先摘宿主再析构：控件析构过程中的 Invalidate / Forget 不再回到这里。
+    if (edit_menu_) Control::BindHostRecursive(edit_menu_.get(), nullptr);
     if (root_) Control::BindHostRecursive(root_.get(), nullptr);
     if (root_borrowed_) (void)root_.release();
     hovered_ = captured_ = focused_ = focus_restore_ = nullptr;
@@ -54,11 +55,13 @@ void Tree::SetTheme(const Theme& theme) {
 
 void Tree::SetClientSize(Size client) {
     if (client.w == client_.w && client.h == client_.h) return;
+    if (edit_menu_) DismissEditMenu();
     client_ = client;
     HostRelayout();
 }
 
 void Tree::Layout() {
+    if (edit_menu_ && (!focused_ || !focused_->CanInteract())) DismissEditMenu();
     if (!layout_dirty_) return;
     layout_dirty_ = false;
     if (!root_) return;
@@ -71,6 +74,7 @@ void Tree::Paint(Painter& painter) { Paint(painter, {0.0f, 0.0f, client_.w, clie
 void Tree::Paint(Painter& painter, const Rect& clip) {
     Layout();
     if (root_) DrawControlTree(painter, theme_, root_.get(), clip);
+    if (edit_menu_) DrawControlTree(painter, theme_, edit_menu_.get(), clip);
 }
 
 std::vector<Rect> Tree::TakeDirty() {
@@ -155,8 +159,23 @@ bool Tree::Within(const Control* node, const Control* subtree) noexcept {
     return false;
 }
 
+void Tree::DismissEditMenu() {
+    // 菜单从未接管焦点。直接摘除它的模态范围、捕获与动画，不让表格编辑器先失焦提交。
+    auto menu = std::move(edit_menu_);
+    if (!menu) return;
+    HostForget(menu.get());
+    Control::BindHostRecursive(menu.get(), nullptr);
+    HostInvalidate({});
+}
+
 void Tree::HostForget(Control* subtree) {
     if (!subtree) return;
+    if (edit_menu_ && Within(focused_, subtree)) DismissEditMenu();
+    // 销毁路径不回调用户代码，连同中途消失的触发器一起摘除。
+    for (auto& scope : modals_) {
+        if (Within(scope.restore, subtree)) scope.restore = nullptr;
+    }
+    std::erase_if(modals_, [&](const ModalScope& s) { return Within(s.root, subtree); });
     if (Within(hovered_, subtree)) hovered_ = nullptr;
     if (Within(captured_, subtree)) captured_ = nullptr;
     if (Within(focus_restore_, subtree)) focus_restore_ = nullptr;
@@ -189,7 +208,59 @@ Control* Tree::HitTree(Control* control, Point p) {
     return control->HitTransparent() ? nullptr : control;
 }
 
-Control* Tree::HitTest(Point p) const { return HitTree(root_.get(), p); }
+Control* Tree::ModalRoot() const noexcept {
+    for (auto i = modals_.rbegin(); i != modals_.rend(); ++i)
+        if (i->root->CanInteract()) return i->root;
+    return nullptr;
+}
+
+bool Tree::PushModal(Control& root, std::function<Control*(Point)> top_hit) {
+    if (root.host_ != this || !root.CanInteract()) return false;
+    if (edit_menu_ && edit_menu_.get() != &root) DismissEditMenu();
+    for (const auto& scope : modals_)
+        if (scope.root == &root) return false;
+    modals_.push_back({&root, focused_, std::move(top_hit)});
+    if (captured_) {
+        captured_->pressed_ = false;
+        captured_ = nullptr;
+    }
+    SetHovered(nullptr, pointer_);
+    return true;
+}
+
+void Tree::PopModal(Control& root) {
+    const auto it = std::find_if(modals_.begin(), modals_.end(), [&](const ModalScope& s) { return s.root == &root; });
+    if (it == modals_.end()) return;
+    const bool active = it == modals_.end() - 1;
+    Control* restore = it->restore;
+    for (auto next = it + 1; next != modals_.end(); ++next)
+        if (Within(next->restore, &root)) next->restore = restore;
+    modals_.erase(it);
+    if (!active) return;
+    if (Within(captured_, &root)) {
+        captured_->pressed_ = false;
+        captured_ = nullptr;
+    }
+    Control* modal = ModalRoot();
+    if (restore && (!restore->CanInteract() || (modal && !Within(restore, modal)))) restore = nullptr;
+    HostSetFocus(restore);
+}
+
+Control* Tree::HitTest(Point p) const {
+    for (auto i = modals_.rbegin(); i != modals_.rend(); ++i) {
+        if (!i->root->CanInteract()) continue;
+        if (i->top_hit)
+            if (Control* top = i->top_hit(p)) return top;
+        if (Control* hit = HitTree(i->root, p)) return hit;
+        return i->root;
+    }
+    return HitTree(root_.get(), p);
+}
+
+Control* Tree::InputParent(Control* node) const noexcept {
+    Control* modal = ModalRoot();
+    return modal && (node == modal || !Within(node, modal)) ? nullptr : node->parent_;
+}
 
 Point Tree::ToLocal(const Control* control, Point absolute) {
     Point p = absolute;
@@ -198,13 +269,6 @@ Point Tree::ToLocal(const Control* control, Point absolute) {
     for (const Panel* node = control->parent_; node && depth < 32; node = node->parent_) chain[depth++] = node;
     for (int i = depth - 1; i >= 0; --i) p = chain[i]->MapToChildren(p);
     return {p.x - control->absolute_.x, p.y - control->absolute_.y};
-}
-
-bool Tree::ChainUsable(const Control* control) noexcept {
-    for (const Control* node = control; node; node = node->parent_) {
-        if (!node->visible_ || !node->enabled_) return false;
-    }
-    return true;
 }
 
 // ---- 鼠标 ----
@@ -271,17 +335,19 @@ void Tree::UpdateSpotlight(Control* target, Point p, bool inside) {
 void Tree::MouseDown(Point p, uint32_t buttons, uint32_t) {
     Layout();
     keyboard_focus_ = false;
-    Control* hit = HitTest(p);
-    if (focused_ != hit) HostSetFocus(hit && hit->Focusable() ? hit : nullptr);
+    WeakRef<Control> hit(HitTest(p));
+    if (!edit_menu_ && focused_ != hit.Get()) HostSetFocus(hit && hit->Focusable() ? hit.Get() : nullptr);
     if (!hit) return;
-    SetHovered(hit, p);
-    captured_ = hit;
+    SetHovered(hit.Get(), p);
+    if (!hit) return;
+    captured_ = hit.Get();
     hit->pressed_ = true;
-    hit->OnMouseDown(ToLocal(hit, p), buttons);
+    hit->OnMouseDown(ToLocal(hit.Get(), p), buttons);
 }
 
 void Tree::MouseUp(Point p, uint32_t buttons, uint32_t changed) {
     Layout();
+    const bool in_menu = edit_menu_ != nullptr;
     WeakRef<Control> target(captured_);
     if (captured_) {
         Control* t = captured_;
@@ -290,9 +356,9 @@ void Tree::MouseUp(Point p, uint32_t buttons, uint32_t changed) {
         t->hovered_ = t->absolute_.Contains(p) && hovered_ == t;
         t->OnMouseUp(ToLocal(t, p), buttons);
     }
-    if (changed == kMouseRight) {
+    if (changed == kMouseRight && !in_menu) {
         Control* leaf = target ? target.Get() : HitTest(p);
-        for (Control* node = leaf; node; node = node->parent_) {
+        for (Control* node = leaf; node; node = InputParent(node)) {
             if (node->ShowContextMenu(p)) break;
         }
     }
@@ -319,15 +385,15 @@ void Tree::MouseLeave() {
 
 bool Tree::BubbleWheel(Point p, float delta, bool horizontal) {
     Layout();
-    for (Control* node = HitTest(p); node; node = node->parent_) {
-        if (horizontal ? node->OnHWheel(delta) : node->OnWheel(delta)) {
+    for (Control* node = HitTest(p); node; node = InputParent(node)) {
+        if (horizontal ? node->OnHWheel(delta) : node->OnWheelAt(p, delta)) {
             pointer_ = p;
             pointer_inside_ = true;
             RefreshHover();
             return true;
         }
     }
-    return false;
+    return ModalRoot() != nullptr;
 }
 
 bool Tree::Wheel(Point p, float delta) { return BubbleWheel(p, delta, false); }
@@ -342,6 +408,11 @@ CursorShape Tree::CursorAt(Point p) {
 // ---- 焦点 / 键盘 ----
 
 void Tree::HostSetFocus(Control* control) {
+    if (edit_menu_) {
+        if (control == edit_menu_.get()) return;
+        if (focused_ != control) DismissEditMenu();
+    }
+    if (Control* modal = ModalRoot(); modal && control && !Within(control, modal)) return;
     if (focused_ == control) return;
     WeakRef<Control> next(control), previous(focused_);
     focused_ = nullptr;
@@ -363,7 +434,8 @@ void Tree::HostSetFocus(Control* control) {
 
 std::vector<Control*> Tree::FocusOrder() const {
     std::vector<Control*> order;
-    std::vector<Control*> stack{root_.get()};
+    Control* modal = ModalRoot();
+    std::vector<Control*> stack{modal ? modal : root_.get()};
     while (!stack.empty()) {
         Control* node = stack.back();
         stack.pop_back();
@@ -378,12 +450,16 @@ std::vector<Control*> Tree::FocusOrder() const {
 
 bool Tree::KeyDown(uint32_t vk, bool shift) {
     keyboard_focus_ = true;
-    if (focused_ && ChainUsable(focused_)) {
+    WeakRef<Control> modal(ModalRoot());
+    if (focused_ && focused_->CanInteract() && (!modal || Within(focused_, modal.Get()))) {
         WeakRef<Control> f(focused_);
         if (focused_->OnKey(vk)) return true;
-        if (!f) return true;
+        if (!f || modal.Get() != ModalRoot()) return true;
     }
-    if (TreeShortcut(vk)) return true;
+    if (modal) {
+        if (focused_ != modal.Get() && modal->OnKey(vk)) return true;
+        if (vk != kVkTab || !modal) return true;
+    } else if (TreeShortcut(vk)) return true;
     if (vk == kVkTab) {
         const std::vector<Control*> order = FocusOrder();
         if (order.empty()) return true;
@@ -405,7 +481,7 @@ bool Tree::KeyDown(uint32_t vk, bool shift) {
 void Tree::EnsureFocusVisible() {
     if (!focused_) return;
     Layout();
-    for (Panel* p = focused_->parent_; p; p = p->parent_) {
+    for (Control* p = InputParent(focused_); p; p = InputParent(p)) {
         if (auto* sv = dynamic_cast<ScrollViewer*>(p)) sv->EnsureVisible(focused_->AbsoluteBounds());
     }
 }
@@ -413,7 +489,7 @@ void Tree::EnsureFocusVisible() {
 // ---- 拖放 ----
 
 Control* Tree::FileTargetAt(Point p, const std::vector<std::wstring>& paths, std::vector<std::wstring>* filtered) const {
-    for (Control* node = HitTest(p); node; node = node->parent_) {
+    for (Control* node = HitTest(p); node; node = InputParent(node)) {
         if (!node->AcceptsFileDrop()) continue;
         std::vector<std::wstring> ok = node->FilterFileDrop(paths);
         if (ok.empty()) continue;
@@ -456,7 +532,7 @@ bool Tree::FileDrop(Point p, const std::vector<std::wstring>& paths) {
 
 bool Tree::TextDragOver(Point p) {
     Layout();
-    for (Control* node = HitTest(p); node; node = node->parent_) {
+    for (Control* node = HitTest(p); node; node = InputParent(node)) {
         if (node->AcceptsTextDrop()) return true;
     }
     return false;
@@ -464,7 +540,7 @@ bool Tree::TextDragOver(Point p) {
 
 bool Tree::TextDrop(Point p, std::wstring_view text) {
     Layout();
-    for (Control* node = HitTest(p); node; node = node->parent_) {
+    for (Control* node = HitTest(p); node; node = InputParent(node)) {
         if (!node->AcceptsTextDrop()) continue;
         node->OnTextDrop(text, p);
         return true;
@@ -473,8 +549,9 @@ bool Tree::TextDrop(Point p, std::wstring_view text) {
 }
 
 bool Tree::Char(wchar_t ch) {
-    if (focused_ && ChainUsable(focused_)) return focused_->OnChar(ch);
-    return false;
+    Control* modal = ModalRoot();
+    if (focused_ && focused_->CanInteract() && (!modal || Within(focused_, modal))) return focused_->OnChar(ch);
+    return modal != nullptr;
 }
 
 void Tree::LostFocus() {
@@ -489,7 +566,7 @@ void Tree::GainedFocus() {
     if (focused_ || !focus_restore_) return;
     Control* restore = focus_restore_;
     focus_restore_ = nullptr;
-    if (restore->host_ == this && ChainUsable(restore)) HostSetFocus(restore);
+    if (restore->host_ == this && restore->CanInteract()) HostSetFocus(restore);
 }
 
 }  // namespace lg::rt

@@ -22,6 +22,10 @@ struct IconFrame {
     std::vector<uint8_t> pbgra;                       // 预乘 BGRA，自上而下，stride = w*4
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;      // 懒建
     void* device = nullptr;                           // bitmap 所属设备
+
+    ID2D1Bitmap1* Upload(lg::Painter& painter) const {
+        return painter.CreateBitmapBgra(w, h, pbgra.data(), w * 4);
+    }
 };
 
 struct IconImageData {
@@ -47,8 +51,22 @@ ComPtr<IWICImagingFactory> Factory() {
 }  // namespace
 
 IconImage IconImage::FromIco(std::span<const std::byte> ico) {
+    return Decode(ico, true);
+}
+
+IconImage IconImage::FromMemory(std::span<const std::byte> encoded) {
+    return Decode(encoded, false);
+}
+
+lg::Size IconImage::PixelSize() const noexcept {
+    if (Empty()) return {};
+    const auto& f = d_->frames.back();
+    return {static_cast<float>(f.w), static_cast<float>(f.h)};
+}
+
+IconImage IconImage::Decode(std::span<const std::byte> ico, bool all_frames) {
     IconImage out;
-    if (ico.size() < 6) return out;
+    if (ico.size() < 6 || ico.size() > UINT32_MAX) return out;
     ComPtr<IWICImagingFactory> f = Factory();
     if (!f) return out;
     ComPtr<IWICStream> stream;
@@ -60,6 +78,7 @@ IconImage IconImage::FromIco(std::span<const std::byte> ico) {
     if (FAILED(f->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &dec))) return out;
     UINT count = 0;
     dec->GetFrameCount(&count);
+    if (!all_frames && count > 1) count = 1;
     auto data = std::make_shared<detail::IconImageData>();
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IWICBitmapFrameDecode> frame;
@@ -71,7 +90,9 @@ IconImage IconImage::FromIco(std::span<const std::byte> ico) {
             continue;
         UINT w = 0, h = 0;
         conv->GetSize(&w, &h);
-        if (w == 0 || h == 0 || w > 1024 || h > 1024) continue;
+        // 普通图片限制为 3200 万像素，图标仍遵循原来的单帧尺寸上限。
+        if (w == 0 || h == 0 || w > 16384 || h > 16384 || uint64_t(w) * h > 32000000) continue;
+        if (all_frames && (w > 1024 || h > 1024)) continue;
         detail::IconFrame fr;
         fr.w = w;
         fr.h = h;
@@ -99,6 +120,10 @@ IconImage IconImage::FromIcoResource(int id) {
 
 bool IconImage::Empty() const noexcept { return !d_ || d_->frames.empty(); }
 
+ID2D1Bitmap1* IconImage::CreateBackdropBitmap(lg::Painter& painter) const {
+    return Empty() ? nullptr : d_->frames.back().Upload(painter);
+}
+
 ID2D1Bitmap* IconImage::BitmapFor(lg::Painter& painter, float size) const {
     if (Empty()) return nullptr;
     const float px = size * std::max(painter.Scale(), 0.5f);
@@ -109,7 +134,7 @@ ID2D1Bitmap* IconImage::BitmapFor(lg::Painter& painter, float size) const {
     void* dev = painter.DeviceIdentity();
     if (!pick->bitmap || pick->device != dev) {
         pick->bitmap.Reset();
-        pick->bitmap.Attach(painter.CreateBitmapBgra(pick->w, pick->h, pick->pbgra.data(), pick->w * 4));
+        pick->bitmap.Attach(pick->Upload(painter));
         pick->device = dev;
     }
     return pick->bitmap.Get();

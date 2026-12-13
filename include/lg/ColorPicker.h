@@ -67,7 +67,21 @@ protected:
     lg::AutomationControlType AutomationType() const noexcept override {
         return lg::AutomationControlType::Button;
     }
-    std::wstring AutomationName() const override { return L"Color " + Hex(); }
+    uint32_t AutomationPatterns() const noexcept override { return lg::rt::kPatternExpand; }
+    int AutomationExpandState() const noexcept override { return IsOpen() ? 1 : 0; }
+    bool AutomationExpand() override {
+        if (!Enabled()) return false;
+        Open();
+        return IsOpen();
+    }
+    bool AutomationCollapse() override {
+        if (!Enabled()) return false;
+        Close();
+        return !IsOpen();
+    }
+    std::wstring AutomationName() const override {
+        return AccessibleName().empty() ? L"Color " + Hex() : AccessibleName() + L" " + Hex();
+    }
 
 private:
     // ---- TopLayer ----

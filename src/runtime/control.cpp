@@ -204,8 +204,15 @@ Control& Control::Margin(Thickness t) {
     return *this;
 }
 
+bool Control::CanInteract() const noexcept {
+    for (const Control* node = this; node; node = node->parent_) {
+        if (!node->visible_ || !node->enabled_) return false;
+    }
+    return true;
+}
+
 bool Control::FocusVisible() const noexcept {
-    if (!focused_) return false;
+    if (!focused_ || !CanInteract()) return false;
     if (!host_) return true;
     return host_->HostKeyboardFocus();
 }

@@ -13,11 +13,11 @@ namespace {
 constexpr float kRestH = 68.0f;
 constexpr float kLensH = 112.0f;
 constexpr float kLensGrow = 56.0f;      // 透镜比药丸长出的设计单位（Slider 132 → 245 的比例收敛到细条）
-constexpr float kKnob = 8.0f;           // 静止药丸粗细（DIP）
-constexpr float kSwell = 0.22f;         // 指针靠近时再鼓 22%
-constexpr float kTrack = 4.0f;          // 轨道粗细（DIP）
-constexpr float kMinLength = 30.0f;
-constexpr float kBand = 18.0f;          // 扩展命中带（DIP，从边缘量起）：盖住整颗透镜
+constexpr float kKnob = 5.5f;           // 静止药丸粗细（DIP）
+constexpr float kSwell = 0.45f;         // 靠近时从细条展开到约 8 DIP
+constexpr float kTrack = 2.5f;          // 轨道粗细（DIP）
+constexpr float kMinLength = 24.0f;
+constexpr float kBand = 16.0f;          // 扩展命中带（DIP，从边缘量起）：盖住整颗透镜
 constexpr float kMaxStretch = 0.2f;
 constexpr kit::SpringParam kSwellSpring{17.0f, 0.42f};   // = kit::kHoverX：液滴式晃动
 
@@ -35,6 +35,13 @@ Scroll& Scroll::ThumbInset(float inset) {
     inset_ = std::max(0.0f, inset);
     Invalidate();
     return *this;
+}
+
+rt::ScrollThumb Scroll::BarThumb(bool vertical, float expand) const noexcept {
+    const bool both = vertical_ && horizontal_ && MaxScrollX() > 0.5f && MaxScrollY() > 0.5f;
+    return rt::MakeScrollThumb(AbsoluteBounds(), vertical ? content_h_ : content_w_,
+                               vertical ? scroll_y_ : scroll_x_, expand, vertical, inset_ + 2.0f,
+                               both ? kBand : 0.0f, kMinLength);
 }
 
 int Scroll::BandAt(lg::Point p) const {
@@ -77,8 +84,6 @@ bool Scroll::StepKnob(Knob& k, bool vertical, float dt) {
     const float press_to = dragging ? 1.0f : 0.0f;
     const float offset = vertical ? scroll_y_ : scroll_x_;
     const float max = vertical ? MaxScrollY() : MaxScrollX();
-    const float view = vertical ? AbsoluteBounds().h : AbsoluteBounds().w;
-    const float content = vertical ? content_h_ : content_w_;
     if (MotionScale() <= 0.0f || dt <= 0.0f) {
         k.swell.x = swell_to;
         k.swell.v = 0.0f;
@@ -94,7 +99,7 @@ bool Scroll::StepKnob(Knob& k, bool vertical, float dt) {
     // 滑块速度 = 内容速度 × 滑块可走距离 / 内容可走距离。
     const float raw = (offset - k.last_offset) / dt;
     k.last_offset = offset;
-    const float travel = max > 0.5f ? std::max(0.0f, view - kMinLength) * std::clamp(1.0f - view / std::max(content, 1.0f), 0.0f, 1.0f) / max : 0.0f;
+    const float travel = max > 0.5f ? BarThumb(vertical, expand_t_).travel / max : 0.0f;
     k.velocity += (raw * travel - k.velocity) * std::min(1.0f, dt * 20.0f);
     const float target = std::clamp(k.velocity / 2200.0f, -kMaxStretch, kMaxStretch);   // 约 440 DIP/s 拉满
     k.stretch += (target - k.stretch) * std::min(1.0f, dt * 16.0f);
@@ -127,25 +132,24 @@ void Scroll::PaintAxis(lg::Painter& painter, const lg::Theme& theme, const Knob&
     if (alpha <= 0.01f) return;
     const float offset = vertical ? scroll_y_ : scroll_x_;
 
-    // 长轴范围：两轴都开时给拐角让位。
-    const bool both = vertical_ && horizontal_ && MaxScrollX() > 0.5f && MaxScrollY() > 0.5f;
-    const float corner = both ? kBand : 0.0f;
-    const float start = (vertical ? a.y : a.x) + inset_ + 2.0f;
-    const float span = view - inset_ * 2.0f - 4.0f - corner;
-    if (span <= kMinLength) return;
+    const auto thumb = BarThumb(vertical, expand_t_);
+    if (!thumb.visible || thumb.travel <= 0.0f) return;
+    const float start = (vertical ? a.y : a.x) + thumb.inset;
+    const float length = vertical ? thumb.rect.h : thumb.rect.w;
+    const float span = thumb.travel + length;
 
     const float swell = std::max(0.0f, k.swell.x);
     const float press = std::clamp(k.press.x, -0.12f, 1.15f);
     const float s = std::fabs(k.stretch);
 
     // 滑块长度：可见比例；越界压扁。
-    float len = std::max(kMinLength, span * std::clamp(view / content, 0.0f, 1.0f));
+    float len = length;
     const float over = offset < 0.0f ? -offset : (offset > max ? offset - max : 0.0f);
     len *= 1.0f - std::min(0.4f, over / 160.0f);
     float pos;
     if (offset <= 0.0f) pos = start;
     else if (offset >= max) pos = start + span - len;
-    else pos = start + (span - len) * (offset / max);
+    else pos = vertical ? thumb.rect.y : thumb.rect.x;
     const float along_c = pos + len * 0.5f;
 
     // 横向：轨道、药丸、透镜共用一条中线，离边 inset + 透镜半粗。
@@ -156,7 +160,7 @@ void Scroll::PaintAxis(lg::Painter& painter, const lg::Theme& theme, const Knob&
     const bool dark = page.dark;
 
     // 轨道：Slider 的灰轨道，滚动时淡淡浮现，靠近时完整。
-    const float track_a = alpha * (0.55f + 0.45f * Clamp01(swell));
+    const float track_a = alpha * (0.25f + 0.45f * Clamp01(swell));
     lg::Color track_c = dark ? tokens::kDarkTrack : tokens::kLightTrack;
     track_c.a *= track_a;
     const float tt = kTrack * (1.0f + 0.25f * Clamp01(swell));
@@ -181,10 +185,13 @@ void Scroll::PaintAxis(lg::Painter& painter, const lg::Theme& theme, const Knob&
     const float rest_w = len / u;
     kit::Lens lens = kit::PressedLens(press, rest_w, kRestH, rest_w + kLensGrow, kLensH, 1.0f, o);
     lens.unit = u;
-    lens.frost_center = {1.0f, 1.0f, 1.0f};
-    lens.frost_edge = {0.914f, 0.922f, 0.937f};   // #e9ebef（Slider 静止药丸）
+    // 深色背景降低白色高光，浅色背景保留烟灰轮廓。
+    const auto shade = dark ? page.muted_fg : page.faint;
+    const float light = (dark ? 0.25f : 0.62f) + 0.18f * Clamp01(swell);
+    lens.frost_center = {kit::Lerp(shade.r, 1.0f, light), kit::Lerp(shade.g, 1.0f, light), kit::Lerp(shade.b, 1.0f, light)};
+    lens.frost_edge = {shade.r, shade.g, shade.b};
     // 快滚：沿轴拉长、横向变细。
-    float hl = lens.hx * (1.0f + s) * u;
+    float hl = std::min(span * 0.5f, lens.hx * (1.0f + s) * u);
     float hc = lens.hy * (1.0f - 0.45f * s) * u;
     // 中心夹在轨道里（透镜鼓起时两端不越出视口）。
     const float lo = start + std::min(hl, span * 0.5f), hi = start + span - std::min(hl, span * 0.5f);
@@ -211,12 +218,12 @@ void Scroll::PaintAxis(lg::Painter& painter, const lg::Theme& theme, const Knob&
     g.press = Clamp01(press);
     g.dark = dark;
     g.surface = page.stage;
-    g.alpha = alpha;
+    g.alpha = alpha * (0.76f + 0.24f * Clamp01(swell));
     g.overlays = under;
     g.overlay_count = n;
     if (!PaintGlass(painter, *this, g)) {
-        lg::Color knob = tokens::kKnob;
-        knob.a *= alpha;
+        lg::Color knob = page.foreground;
+        knob.a *= g.alpha * (0.4f + 0.24f * Clamp01(swell));
         painter.FillRoundedRect(glass, radius, knob);
     }
 }

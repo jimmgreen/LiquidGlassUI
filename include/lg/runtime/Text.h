@@ -67,6 +67,7 @@ struct TextLine {
 
 // 注册字体文件，返回族名（失败为空）。注册后所有新排版都能用该族。
 std::wstring AddFont(std::wstring_view path);
+std::wstring AddFont(std::span<const std::byte> bytes);
 // 默认 UI 族（空 = 系统回退：Segoe UI Variable Text → Segoe UI）。
 void SetDefaultFamily(std::wstring_view family);
 std::wstring_view DefaultFamily() noexcept;

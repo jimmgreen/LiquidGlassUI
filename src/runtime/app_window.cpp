@@ -17,6 +17,8 @@ WindowOptions AppWindow::OptionsOf(const WindowSpec& spec) {
     o.resizable = spec.resizable;
     o.owner = spec.owner;
     o.corner_radius = spec.cornerRadius;
+    o.parent = spec.parent;
+    o.frameTarget = spec.frameTarget;
     return o;
 }
 
@@ -32,7 +34,7 @@ AppWindow::~AppWindow() { popup_open_ = false; }
 void AppWindow::Show(bool activate) { Window::Show(activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE); }
 
 void AppWindow::ShowPopup(Control& content, const Control* anchor, float width, std::function<void()> closed) {
-    if (in_popup_ || !NativeHandle()) return;
+    if (App::Hosted() || in_popup_ || !NativeHandle()) return;
     in_popup_ = true;
     popup_open_ = true;
 

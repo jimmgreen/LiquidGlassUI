@@ -2,6 +2,7 @@
 // 透镜下方内容层（第二个设备上下文离屏绘制，按内容哈希缓存）。
 #pragma once
 #include "lg/GlassPaint.h"
+#include "lg/IconImage.h"
 #include "engine/wave_model.h"
 #include "engine/shader_bridge.h"
 #include <d2d1_3.h>
@@ -9,7 +10,6 @@
 #include <wrl/client.h>
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -30,7 +30,8 @@ struct HostState {
     ComPtr<ID2D1Effect> veil_flood; // 图片背景的明暗面纱（纯色）
     ComPtr<ID2D1Effect> veil_comp;  // 面纱叠到图片上（source-over）
     ComPtr<ID2D1Bitmap1> image;     // 已解码图片（按设备）
-    std::wstring image_loaded;
+    IconImage bitmap_source;      // CPU 像素，设备重建后仍可上传
+    bool image_ready = false;     // 图片的变换、面纱和磨砂图均已设置
     bool image_failed = false;
     bool shader_failed = false;
     bool shader_constants_valid = false;
@@ -121,6 +122,7 @@ struct HostState {
         bool cut_hooked = false;   // 已在窗口上订阅“按下 / 滚轮 / 按键提前收尾”
     } sweep;
 
+    void ResetImage();
     void ResetDevice();
     void BeginFrame(ID2D1DeviceContext2* context, void* identity);
     Slot* AcquireSlot();

@@ -1,5 +1,6 @@
 // icons.cpp —— SVG 路径解析（M L H V C S Q T A Z，含相对形式）与图标绘制。
 #include "icons.h"
+#include "runtime/hosted.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <cctype>
@@ -32,7 +33,8 @@ struct Cache {
 };
 
 Cache& TheCache(ID2D1Factory* factory) {
-    static Cache cache;
+    static rt::detail::UiCache<Cache> storage;
+    auto& cache = storage.Get();
     if (cache.factory != factory) {
         for (auto& g : cache.geo) g.Reset();
         for (auto& f : cache.failed) f = false;

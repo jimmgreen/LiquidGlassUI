@@ -56,11 +56,16 @@ protected:
     lg::AutomationControlType AutomationType() const noexcept override {
         return lg::AutomationControlType::Tab;
     }
+    uint32_t AutomationPatterns() const noexcept override { return lg::kPatternSelection; }
     int AutomationSelectedIndex() const noexcept override { return selected_; }
     int AutomationItemCount() const noexcept override { return static_cast<int>(items_.size()); }
     std::wstring AutomationItemName(int i) const override;
     bool AutomationSelectIndex(int i) override {
-        Select(i);
+        if (!Enabled() || i < 0 || i >= static_cast<int>(items_.size())) return false;
+        // 单选辅助操作与键盘、鼠标共用提交流程；Select 留给静默回填。
+        focus_ = i;
+        if (multiple_) Select(i);
+        else Commit(i);
         return true;
     }
 

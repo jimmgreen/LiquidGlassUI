@@ -248,7 +248,10 @@ lg::Rect ColorPicker::PanelRect(const lg::Rect& rest, float& dir) const {
     dir = down ? 1.0f : -1.0f;
     float x = rest.x + rest.w * 0.5f - l.w * 0.5f;
     x = std::clamp(x, bounds.x + kEdge, std::max(bounds.x + kEdge, bounds.Right() - kEdge - l.w));
-    return {x, down ? below : above, l.w, l.h};
+    // 上下都放不下时允许面板覆盖色珠，确保底部预设色也能点到。
+    const float y = std::clamp(down ? below : above, bounds.y + kEdge,
+                               std::max(bounds.y + kEdge, bounds.Bottom() - kEdge - l.h));
+    return {x, y, l.w, l.h};
 }
 
 ColorPicker::Frame ColorPicker::Geometry() const {
@@ -347,6 +350,7 @@ void ColorPicker::Open() {
     }
     Animate();
     Repaint();
+    NotifyAutomation(rt::AutomationChange::Expand);
 }
 
 void ColorPicker::Close() {
@@ -362,6 +366,7 @@ void ColorPicker::Close() {
     }
     Animate();
     Repaint();
+    NotifyAutomation(rt::AutomationChange::Expand);
 }
 
 // ---------------------------------------------------------------- 输入

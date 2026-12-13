@@ -118,21 +118,26 @@ constexpr T Clamp(T v, T lo, T hi) noexcept {
 struct ScrollThumb {
     Rect rect{};
     bool visible = false;
+    float inset = 0.0f;    // 滑块起点距视口的距离
+    float travel = 0.0f;   // 可拖动的行程
 };
 
-inline ScrollThumb MakeScrollThumb(const Rect& viewport, float content, float offset, float expand, bool vertical) noexcept {
+inline ScrollThumb MakeScrollThumb(const Rect& viewport, float content, float offset, float expand, bool vertical,
+                                   float inset = 0, float corner = 0, float minimum = 20) noexcept {
     const float view = vertical ? viewport.h : viewport.w;
     if (!(content > view + 0.5f) || view < 1.0f) return {};
     const float t = Clamp(expand, 0.0f, 1.0f);
     const float thickness = 2.5f + 2.5f * t;
-    float thumb_extent = view * view / content;
-    if (thumb_extent < 20.0f) thumb_extent = 20.0f;
-    if (thumb_extent > view) thumb_extent = view;
-    const float track = view - thumb_extent;
+    const float span = view - 2 * inset - corner;
+    if (span <= 0.0f) return {};
+    const float thumb_extent = Clamp(span * view / content, Clamp(minimum, 0.0f, span), span);
+    const float track = span - thumb_extent;
     const float range = content - view;
-    const float pos = range > 0.0f ? offset / range * track : 0.0f;
+    const float pos = inset + (range > 0.0f ? offset / range * track : 0.0f);
     ScrollThumb thumb;
     thumb.visible = true;
+    thumb.inset = inset;
+    thumb.travel = track;
     if (vertical) {
         thumb.rect = {viewport.Right() - 2.5f - thickness, viewport.y + pos, thickness, thumb_extent};
     } else {

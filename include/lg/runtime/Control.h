@@ -103,6 +103,8 @@ public:
     Control& Visible(bool value);
     bool Enabled() const noexcept { return enabled_; }
     Control& Enabled(bool value);
+    // 控件和祖先都可见、可用。复合控件的子编辑器与键盘路由共用此判定。
+    bool CanInteract() const noexcept;
     bool HasFocus() const noexcept { return focused_; }
     Control& Focus();   // 未入宿主时空操作
     Control& Blur();
@@ -230,6 +232,8 @@ protected:
     virtual void OnMouseUp(Point local, uint32_t buttons) { (void)local; (void)buttons; }
     virtual void OnMouseDoubleClick(Point local) { (void)local; }
     virtual bool OnWheel(float delta) { (void)delta; return false; }     // delta：+1 = 向上一格
+    // 顶层弹出内容不能依赖上次移动坐标，触控板滚动时指针可能从未移动过。
+    virtual bool OnWheelAt(Point window_dip, float delta) { (void)window_dip; return OnWheel(delta); }
     virtual bool OnHWheel(float delta) { (void)delta; return false; }
     virtual bool CanPan() const noexcept { return false; }
     virtual void PanBy(float dx, float dy) { (void)dx; (void)dy; }
@@ -239,6 +243,8 @@ protected:
     // 子级之上的覆盖层（滚动条）在 p 处是否截获输入。
     virtual bool CapturesOverlay(Point p) const { (void)p; return false; }
     virtual bool OnKey(uint32_t vk) { (void)vk; return false; }
+    // 弹层或就地编辑器可优先处理 Esc，避免同时触发窗口的关闭快捷键。
+    virtual bool HandlesEscape() const noexcept { return false; }
     virtual bool OnChar(wchar_t ch) { (void)ch; return false; }
     virtual void OnFocusChanged(bool focused);
     virtual bool Focusable() const noexcept { return false; }

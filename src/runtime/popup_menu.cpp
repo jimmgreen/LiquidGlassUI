@@ -1,6 +1,7 @@
 // lg::rt 液态玻璃弹出菜单：Host::HostPopupMenu 的窗口实现。
 //
-// 不用 TrackPopupMenu（系统菜单是实色 Win32 皮肤，和玻璃界面割裂）。做法：
+// 嵌入模式的编辑菜单直接画在原有树上，保留编辑焦点，不建立窗口或嵌套消息循环。
+// 独立应用沿用原窗口实现：
 //   · 建一个 WS_POPUP | WS_EX_NOACTIVATE 的透明 DComp 子窗（Window popup 选项），里面一块玻璃面板；
 //   · 宿主窗口保留焦点与 IME，菜单在模态循环里跑：键盘消息经消息过滤器转给菜单，
 //     菜单外任意点击 / 宿主失活 / Esc 取消；WM_QUIT 收到后重新投递；
@@ -35,7 +36,7 @@ Color A(Color c, float a) { return Color{c.r, c.g, c.b, c.a * a}; }
 
 class GlassMenu final : public ControlOf<GlassMenu> {
 public:
-    explicit GlassMenu(std::span<const PopupMenuItem> items) : items_(items.begin(), items.end()) {
+    explicit GlassMenu(std::span<const PopupMenuItem> items, Size room = {}) : items_(items.begin(), items.end()) {
         float label_w = 0.0f, key_w = 0.0f;
         for (const auto& it : items_) {
             if (it.label.empty()) continue;
@@ -43,10 +44,18 @@ public:
             if (!it.shortcut.empty()) key_w = (std::max)(key_w, MeasureUiText(it.shortcut, TextRole::Caption).w);
         }
         panel_w_ = (std::max)(196.0f, std::ceil(16.0f + label_w + (key_w > 0 ? 36.0f + key_w : 0.0f) + 16.0f + kPad * 2));
+        if (room.w > 0) {
+            panel_w_ = (std::min)(panel_w_, room.w);
+            const auto lines = std::count_if(items_.begin(), items_.end(), [](const auto& it) { return !it.label.empty(); });
+            const float rest = room.h - 2 * kPad - kSepH * static_cast<float>(items_.size() - static_cast<size_t>(lines));
+            if (lines) row_h_ = std::clamp(std::floor(rest / static_cast<float>(lines)), 18.0f, kRowH);
+        }
+        key_w_ = std::ceil(key_w);
+        show_keys_ = panel_w_ >= 2 * kPad + 24.0f + label_w + 20.0f + key_w;
         float y = kPad;
         for (const auto& it : items_) {
             tops_.push_back(y);
-            y += it.label.empty() ? kSepH : kRowH;
+            y += it.label.empty() ? kSepH : row_h_;
         }
         panel_h_ = y + kPad;
     }
@@ -54,6 +63,7 @@ public:
     Size PanelSize() const noexcept { return {panel_w_, panel_h_}; }
     Size Measure(Size, const Theme&) override { return {panel_w_ + kShadow * 2, panel_h_ + kShadow * 2}; }
 
+    std::function<void(int)> on_finish;
     int result = 0;
     bool done = false;
     bool open_up = false;   // 锚点在下方（向上翻开）：入场从下往上
@@ -99,9 +109,35 @@ public:
     Rect AutomationItemBounds(int i) const override {
         if (i < 0 || i >= AutomationItemCount()) return {};
         const Rect p = Panel();
-        return {p.x + kPad, p.y + tops_[static_cast<size_t>(i)], p.w - kPad * 2, items_[static_cast<size_t>(i)].label.empty() ? kSepH : kRowH};
+        return {p.x + kPad, p.y + tops_[static_cast<size_t>(i)], p.w - kPad * 2, items_[static_cast<size_t>(i)].label.empty() ? kSepH : row_h_};
     }
 
+    bool OnKey(uint32_t vk) override {
+        switch (vk) {
+        case VK_HOME: hot_ = -1; [[fallthrough]];
+        case VK_DOWN: Move(1); break;
+        case VK_END: hot_ = -1; [[fallthrough]];
+        case VK_UP: Move(-1); break;
+        case VK_RETURN: Activate(); break;
+        case VK_ESCAPE:
+        case VK_MENU:
+        case VK_F10:
+        case VK_APPS:
+        case VK_TAB: Cancel(); break;
+        default:
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                for (int i = 0; i < AutomationItemCount(); ++i) {
+                    const auto& key = items_[static_cast<size_t>(i)].shortcut;
+                    if (Selectable(i) && !key.empty() && key.back() == vk) return AutomationSelectIndex(i);
+                }
+            }
+        }
+        return true;
+    }
+
+    void OnMouseDown(Point local, uint32_t buttons) override {
+        if (on_finish) down_ = (buttons & kMouseLeft) ? RowAt(local) : -1;
+    }
     void OnMouseMove(Point local, uint32_t) override { SetHot(RowAt(local), false); }
     void OnMouseLeave() override {
         ControlOf<GlassMenu>::OnMouseLeave();
@@ -109,6 +145,7 @@ public:
     }
     void OnMouseUp(Point local, uint32_t) override {
         const int i = RowAt(local);
+        if (on_finish && i != down_) { Cancel(); return; }
         if (i >= 0 && Selectable(i)) Finish(items_[static_cast<size_t>(i)].id);
         else if (!Panel().Contains({absolute_.x + local.x, absolute_.y + local.y})) Cancel();   // 阴影边上松开 = 菜单外
     }
@@ -145,6 +182,8 @@ public:
         // 玻璃体：上亮下透 + 底缘焦散 + 顶部镜面带 + 内缘月牙 + 白边
         const Color top = dark ? Color{0.20f, 0.22f, 0.28f, 0.90f} : Color{0.99f, 0.995f, 1.0f, 0.86f};
         const Color bottom = dark ? Color{0.12f, 0.13f, 0.17f, 0.92f} : Color{0.94f, 0.95f, 0.98f, 0.80f};
+        // 嵌入菜单下面直接是表格文字。先垫主题底色压低透字，再叠镜面与边缘高光。
+        if (on_finish) p.FillRoundedRect(panel, kRadius, A(th.bg, 0.92f));
         p.FillRoundedRectLinear(panel, kRadius, top, bottom);
         p.FillRoundedRectRadial(panel, kRadius, {panel.x + panel.w * 0.5f, panel.Bottom() + 20.0f}, panel.w * 0.55f,
                                 Color{1, 1, 1, dark ? 0.07f : 0.40f}, Color{1, 1, 1, 0}, 1.0f);
@@ -160,7 +199,7 @@ public:
             const float v = bead_y_.velocity;
             const float stretch = (std::min)(std::fabs(v) * 0.018f, 14.0f);
             float y = panel.y + bead_y_.value;
-            float h = kRowH + stretch;
+            float h = row_h_ + stretch;
             if (v > 0) y -= stretch;   // 向下走：尾巴留在上面
             const Rect bead{panel.x + kPad, y, panel.w - kPad * 2, h};
             const float br = (std::min)(12.0f, bead.h * 0.5f);
@@ -183,13 +222,18 @@ public:
                 continue;
             }
             const bool hot = static_cast<int>(i) == hot_;
-            Color ink = it.enabled ? th.text : th.text_disabled;
+            Color ink = it.enabled ? th.text : A(th.text, 0.46f);
             if (hot && it.enabled && !dark) ink = Color{0.04f, 0.22f, 0.52f, 1.0f};
-            const Rect row{panel.x + kPad + 12, y, panel.w - kPad * 2 - 24, kRowH};
-            p.DrawText(it.label, row, TextRole::Body, ink);
-            if (!it.shortcut.empty()) {
-                p.DrawText(it.shortcut, row, TextRole::Caption, it.enabled ? th.text_secondary : th.text_disabled, Align::Trailing);
+            Rect row{panel.x + kPad + 12, y, panel.w - kPad * 2 - 24, row_h_};
+            if (show_keys_ && !it.shortcut.empty()) {
+                const float h = (std::min)(21.0f, row_h_ - 3.0f);
+                const Rect key{row.Right() - key_w_ - 12, y + (row_h_ - h) * 0.5f, key_w_ + 12, h};
+                p.FillRoundedRect(key, 6, A(th.text, it.enabled ? 0.075f : 0.035f));
+                p.StrokeRoundedRect(key, 6, A(th.text, it.enabled ? 0.12f : 0.055f), 1.0f);
+                p.DrawText(it.shortcut, key, TextRole::Caption, A(th.text, it.enabled ? 0.75f : 0.42f), Align::Center);
+                row.w -= key.w + 8;
             }
+            p.DrawText(it.label, row, TextRole::Body, ink);
         }
         p.PopTransform();
         p.PopTransform();
@@ -207,7 +251,7 @@ private:
         if (x < kPad || x >= panel_w_ - kPad) return -1;
         for (size_t i = 0; i < items_.size(); ++i) {
             if (items_[i].label.empty()) continue;
-            if (y >= tops_[i] && y < tops_[i] + kRowH) return static_cast<int>(i);
+            if (y >= tops_[i] && y < tops_[i] + row_h_) return static_cast<int>(i);
         }
         return -1;
     }
@@ -225,12 +269,14 @@ private:
         if (done) return;
         result = id;
         done = true;
+        if (auto finish = std::move(on_finish)) finish(id);   // 可同步销毁菜单与原编辑器
     }
 
     std::vector<PopupMenuItem> items_;
     std::vector<float> tops_;
-    float panel_w_ = 0, panel_h_ = 0;
-    int hot_ = -1;
+    float panel_w_ = 0, panel_h_ = 0, key_w_ = 0, row_h_ = kRowH;
+    bool show_keys_ = true;
+    int hot_ = -1, down_ = -1;
     bool keyboard_hot_ = false;
     bool snap_ = false;
     SpringMotion open_{};
@@ -240,7 +286,32 @@ private:
 
 }  // namespace
 
+void Tree::ShowEditMenu(std::span<const PopupMenuItem> items, Point point, std::function<void(int)> pick) {
+    constexpr float gap = 4.0f;
+    if (!focused_ || !focused_->CanInteract() || edit_menu_ || client_.w < 72 || client_.h < 104) return;
+    auto menu = std::make_unique<GlassMenu>(items, Size{client_.w - gap * 2, client_.h - gap * 2});
+    const Size s = menu->PanelSize();
+    menu->open_up = point.y + s.h + gap > client_.h && point.y > client_.h * 0.5f;
+    const float x = std::clamp(point.x, gap, (std::max)(gap, client_.w - gap - s.w));
+    const float y = std::clamp(menu->open_up ? point.y - s.h : point.y, gap, (std::max)(gap, client_.h - gap - s.h));
+    menu->on_finish = [this, pick = std::move(pick)](int id) {
+        const bool valid = id && focused_ && focused_->CanInteract();
+        DismissEditMenu();
+        if (valid) pick(id);
+    };
+    auto* view = menu.get();
+    edit_menu_ = std::move(menu);
+    Control::BindHostRecursive(view, this);
+    edit_menu_->Arrange({x - kShadow, y - kShadow, s.w + 2 * kShadow, s.h + 2 * kShadow});
+    // PushModal 可能触发鼠标离开回调，并导致表格移除编辑器。
+    if (!PushModal(*view)) { DismissEditMenu(); return; }
+    if (edit_menu_.get() != view) return;
+    view->Start(theme_);
+    HostInvalidate({});
+}
+
 int Window::HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip) {
+    if (App::Hosted()) return 0;   // 不能在外部消息泵中另起同步菜单循环
     HWND owner = static_cast<HWND>(hwnd_);
     if (!owner || items.empty() || popup_open_) return 0;
     popup_open_ = true;

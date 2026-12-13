@@ -51,6 +51,15 @@ RadioGroup& RadioGroup::Selected(int index) {
     return *this;
 }
 
+void RadioGroup::SingleChecked(bool on) {
+    if (single_checked_ == on) return;
+    single_checked_ = on;
+    if (!cap_placed_ && !items_.empty()) items_[0].fill.Snap(on ? 1.f : 0.f);
+    Animate();
+    Invalidate();
+    NotifyAutomation(rt::AutomationChange::Toggle);
+}
+
 RadioGroup& RadioGroup::SizeClass(CheckboxSize size) {
     size_ = size;
     cap_placed_ = false;
@@ -132,15 +141,15 @@ void RadioGroup::Pick(int i, bool notify) {
     selected_ = i;
     Animate();
     Invalidate();
-    if (changed && notify && change_) change_(i);
+    if ((changed || !single_checked_) && notify && change_) change_(i);
 }
 
 void RadioGroup::PaintLabels(lg::Painter& painter, const lg::Theme& theme, bool prepare) {
     const float box = Box();
     lg::Color ink = IsDarkTheme(theme) ? lg::Color{1, 1, 1, 1} : neutral::k900;
     lg::Color muted = neutral::k500;
-    if (!Enabled()) {
-        ink.a *= 0.4f;
+    if (!CanInteract()) {
+        ink.a *= 0.54f;
         muted.a *= 0.4f;
     }
     for (Entry& e : items_) {
@@ -157,9 +166,9 @@ void RadioGroup::Draw(lg::Painter& painter, const lg::Theme& theme) {
     if (items_.empty()) return;
     const bool dark = IsDarkTheme(theme);
     const float box = Box();
-    const lg::Color accent = accent_.a > 0.0f ? accent_ : tokens::kAccent;
+    const auto accent = !CanInteract() ? Page(theme).muted_fg : (accent_.a > 0.0f ? accent_ : tokens::kAccent);
     const lg::Color well = dark ? lg::Color{1, 1, 1, 0.06f} : lg::Color{0, 0, 0, 0.055f};
-    const float alpha = Enabled() ? 1.0f : 0.4f;
+    const float alpha = CanInteract() ? 1.0f : 0.4f;
 
     if (!cap_placed_) {
         const lg::Point sc = BoxCenter(selected_);
@@ -208,7 +217,7 @@ void RadioGroup::Draw(lg::Painter& painter, const lg::Theme& theme) {
     s.w = horizontal_ ? lng : shr;
     s.h = horizontal_ ? shr : lng;
     s.press = press_.x;
-    s.alpha = alpha;
+    s.alpha = alpha * (items_.size() == 1 ? kit::Saturate(items_[0].fill.x) : 1.f);
     s.dark = dark;
     s.surface = Surface(theme);
     s.material = ResolveMaterial();
@@ -236,7 +245,7 @@ lg::CursorShape RadioGroup::CursorAt(lg::Point local) const {
 }
 
 void RadioGroup::OnMouseDown(lg::Point local, uint32_t) {
-    if (!Enabled()) return;
+    if (!CanInteract()) return;
     down_ = RowAt(local);
     if (down_ < 0) return;
     pointer_ = local;
@@ -263,7 +272,7 @@ void RadioGroup::OnMouseLeave() {
 }
 
 bool RadioGroup::OnKey(uint32_t vk) {
-    if (!Enabled() || items_.empty()) return false;
+    if (!CanInteract() || items_.empty()) return false;
     const int n = static_cast<int>(items_.size());
     switch (vk) {
     case kVkUp:
@@ -305,7 +314,7 @@ bool RadioGroup::TickMotion(float dt) {
     for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
         Entry& e = items_[static_cast<size_t>(i)];
         float t = 0.0f;
-        if (i == selected_) {
+        if (i == selected_ && single_checked_) {
             const lg::Point bc = BoxCenter(i);
             const float at = horizontal_ ? bc.x - absolute_.x : bc.y - absolute_.y;
             const float dist = std::fabs(cap_.x - at);

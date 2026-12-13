@@ -12,12 +12,21 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <span>
 
 namespace lg {
 
 namespace detail {
 class TreeBody;
 }
+
+struct TreeItem {
+    int parent;
+    std::wstring title;
+    std::wstring trailing;
+    lg::Icon icon = lg::Icon::None;
+    bool expanded = false;
+};
 
 class Tree : public lg::Scroll {
 public:
@@ -28,6 +37,9 @@ public:
 
     // 在 parent（kRoot = 顶层）下追加一项，返回它的 id（从 0 递增）。
     int Add(int parent, std::wstring_view title, std::wstring_view trailing = {}, lg::Icon icon = lg::Icon::None);
+    // 父项须先于其子项。输入非法时原树不变。
+    bool SetItems(std::span<const TreeItem> items);
+    bool UpdateItem(int id, std::wstring_view title, std::wstring_view trailing = {});
     Tree& Clear();
     int Count() const noexcept;
     int Parent(int id) const noexcept;

@@ -187,7 +187,7 @@ lg::Color Segmented::Ink(const lg::Theme& theme, float sel) const {
     const lg::Color fg = dark ? lg::Color{1, 1, 1, 1} : neutral::k900;
     const lg::Color mu = dark ? neutral::k400 : neutral::k500;
     lg::Color c{kit::Lerp(mu.r, fg.r, sel), kit::Lerp(mu.g, fg.g, sel), kit::Lerp(mu.b, fg.b, sel), 1.0f};
-    if (!Enabled()) c.a = 0.4f;
+    if (!CanInteract()) c.a = 0.4f;
     return c;
 }
 
@@ -199,7 +199,7 @@ void Segmented::PaintLabels(lg::Painter& painter, const lg::Theme& theme, bool p
     for (size_t i = 0; i < items_.size(); ++i) {
         Entry& e = items_[i];
         float sel = Coverage(i);
-        if (static_cast<int>(i) == hot_ && Enabled()) sel = std::max(sel, 0.45f);
+        if (static_cast<int>(i) == hot_ && CanInteract()) sel = std::max(sel, 0.45f);
         const lg::Color ink = Ink(theme, sel);
         const bool icon = e.icon != lg::Icon::None;
         const float content = e.icon_only ? is : (icon ? is + 6.0f : 0.0f) + e.run.Size().w;
@@ -231,7 +231,7 @@ void Segmented::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const lg::Color tc = dark ? lg::Color{1, 1, 1, 0.08f} : lg::Color{0, 0, 0, 0.05f};
     painter.FillRoundedRect(track, track.h * 0.5f, tc);
     const float top = track.y + Pad();
-    const float alpha = Enabled() ? 1.0f : 0.4f;
+    const float alpha = CanInteract() ? 1.0f : 0.4f;
 
 
     // 收集要画的液滴。
@@ -327,12 +327,12 @@ void Segmented::Draw(lg::Painter& painter, const lg::Theme& theme) {
 }
 
 lg::CursorShape Segmented::CursorAt(lg::Point local) const {
-    return HitIndex(local) >= 0 && Enabled() ? lg::CursorShape::Hand : lg::CursorShape::Arrow;
+    return HitIndex(local) >= 0 && CanInteract() ? lg::CursorShape::Hand : lg::CursorShape::Arrow;
 }
 
 void Segmented::OnMouseMove(lg::Point local, uint32_t buttons) {
     GlassOf::OnMouseMove(local, buttons);
-    const int h = Enabled() ? HitIndex(local) : -1;
+    const int h = CanInteract() ? HitIndex(local) : -1;
     if (h != hot_) {
         hot_ = h;
         Invalidate();
@@ -348,7 +348,7 @@ void Segmented::OnMouseLeave() {
 }
 
 void Segmented::OnMouseDown(lg::Point local, uint32_t) {
-    if (!Enabled()) return;
+    if (!CanInteract()) return;
     pointer_ = local;
     down_ = HitIndex(local);
     if (down_ < 0) return;
@@ -369,7 +369,7 @@ void Segmented::OnMouseUp(lg::Point local, uint32_t) {
 }
 
 bool Segmented::OnKey(uint32_t vk) {
-    if (!Enabled() || items_.empty()) return false;
+    if (!CanInteract() || items_.empty()) return false;
     const int n = static_cast<int>(items_.size());
     int cur = focus_ >= 0 ? focus_ : selected_;
     int next = cur;

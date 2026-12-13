@@ -1,6 +1,7 @@
 // card.cpp —— 玻璃卡片。参数照抄 glass-card.tsx：bendMode radial、bendDepth 0.7、bendCurve 12、
 // saturation 1.5、refraction 1（= 0.065 × 视口）、tint 0.85 白 / 暗色 #282828 × 0.62。
 #include "lg/Card.h"
+#include "lg/Popup.h"
 #include "lg/Draw.h"
 #include "lg/Core.h"
 #include <algorithm>
@@ -97,7 +98,11 @@ namespace {
 bool InteractiveAt(const lg::Control& c, lg::Point p) {
     const lg::Rect& r = c.AbsoluteBounds();
     if (!c.Visible() || p.x < r.x || p.y < r.y || p.x > r.Right() || p.y > r.Bottom()) return false;
-    if (c.AutomationPatterns() != 0 || dynamic_cast<const lg::ScrollViewer*>(&c) != nullptr) return true;
+    // 带说明的文字也需要收到悬停，否则窗口的玻璃提示只能命中卡片。
+    if (c.Enabled() && c.HasToolTip()) return true;
+    // 下拉框、菜单等弹出控件独立处理输入，即使没有声明 UIA 模式也要把点击交给触发器。
+    if (c.AutomationPatterns() != 0 || dynamic_cast<const lg::ScrollViewer*>(&c) ||
+        dynamic_cast<const lg::Popup*>(&c)) return true;
     if (const lg::Panel* panel = c.AsPanel()) {
         for (size_t i = panel->ChildCount(); i-- > 0;) {
             if (InteractiveAt(panel->Child(i), p)) return true;

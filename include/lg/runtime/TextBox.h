@@ -211,7 +211,6 @@ protected:
     size_t WordRight(size_t index) const;
     void SelectWordAt(size_t index);
     void SelectLineAt(size_t index);
-    void EnsureEditMenu();
     bool ShowContextMenu(Point window_dip) override;   // 剪切 / 复制 / 粘贴 / 全选（宿主弹出菜单）
     void MoveSelectionTo(size_t dest);
     void InsertMasked(wchar_t ch);

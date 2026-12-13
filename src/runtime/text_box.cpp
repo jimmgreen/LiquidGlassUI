@@ -1,6 +1,7 @@
 // text_box.cpp —— 独立底层：可编辑文字（单行 / 多行段落、选区、撤销、拖放、IME 行内组字）。逐行移植旧容器。
 #include "lg/runtime/TextBox.h"
 #include "lg/runtime/Clipboard.h"
+#include "lg/runtime/Window.h"
 #include "lg/runtime/Painter.h"
 #include <windows.h>
 #include <imm.h>
@@ -142,6 +143,12 @@ bool MaskMatches(wchar_t slot, wchar_t ch) noexcept {
 }
 
 Color Alpha(Color c, float a) { return Color{c.r, c.g, c.b, c.a * a}; }
+// 玻璃宿主的局部明暗可能与窗口主题不同。禁用时也沿用显式前景，避免浅底上出现白字。
+Color ParagraphInk(bool enabled, const std::optional<Color>& foreground, const Theme& theme) {
+    if (!foreground) return enabled ? theme.text : theme.text_disabled;
+    return enabled ? *foreground : Alpha(*foreground, 0.58f);
+}
+
 Color MixColor(Color a, Color b, float t) {
     return Color{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
@@ -358,11 +365,12 @@ void TextBox::NotifyChanged() {
     ++revision_;
     RefreshMask();
     last_op_tick_ = GetTickCount();
+    WeakRef<TextBox> live(this);
     text_changed_.Emit(text_);
+    if (!live) return;
     NotifyAutomation(AutomationChange::Value);
     ScrollCaretIntoView();
     if (floating_label_) Animate();
-    EnsureEditMenu();
     Invalidate();
 }
 
@@ -457,7 +465,6 @@ void TextBox::OnFocusChanged(bool focused) {
     Animate();   // 焦点光渐入 / 渐出
     if (focused) {
         NotifyImeCaret();
-        EnsureEditMenu();
     }
     Invalidate();
 }
@@ -696,9 +703,6 @@ void TextBox::ApplyClick(Point local, uint8_t count) {
     else SetCaret(hit, false, true);
 }
 
-// 旧容器在这里预建 Menu 对象挂到控件上；独立底层改为右键时临时向宿主要一个弹出菜单（见 ShowContextMenu）。
-void TextBox::EnsureEditMenu() {}
-
 bool TextBox::AutomationSetValue(std::wstring_view value) {
     if (!enabled_ || read_only_) return false;
     if (value == text_) return true;
@@ -723,7 +727,7 @@ void TextBox::SelectAll() {
 }
 
 bool TextBox::ShowContextMenu(Point window_dip) {
-    if (!host_) return false;
+    if (!host_ || !CanInteract() || Composing()) return false;
     const bool zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     const bool has_sel = HasSelection() && !password_;
     const bool can_edit = enabled_ && !read_only_;
@@ -735,15 +739,24 @@ bool TextBox::ShowContextMenu(Point window_dip) {
         {0, L"", L"", true},
         {kSelectAll, zh ? L"全选" : L"Select All", L"Ctrl+A", !text_.empty()},
     };
-    WeakRef<Control> self(this);
-    const int picked = host_->HostPopupMenu(items, window_dip);
-    if (!self) return true;   // 菜单模态期间控件被销毁
-    switch (picked) {
-    case kCut: CopyOrCut(true); break;
-    case kCopy: CopyOrCut(false); break;
-    case kPaste: Paste(); break;
-    case kSelectAll: SelectAll(); break;
-    default: break;
+    auto apply = [this, revision = revision_, start = SelectionStart(), end = SelectionEnd()](int picked) {
+        // 菜单显示期间外部同步、换行或重建选区后，不能把旧命令应用到新内容。
+        if (!CanInteract() || Composing() || revision_ != revision || SelectionStart() != start || SelectionEnd() != end) return;
+        switch (picked) {
+        case kCut: if (!read_only_) CopyOrCut(true); break;
+        case kCopy: CopyOrCut(false); break;
+        case kPaste: Paste(); break;
+        case kSelectAll: SelectAll(); break;
+        default: break;
+        }
+    };
+    if (auto* window = WindowOf(); window && App::Hosted()) {
+        if (!HasFocus()) return false;
+        window->ShowEditMenu(items, window_dip, apply);
+    } else {
+        WeakRef<Control> self(this);
+        const int picked = host_->HostPopupMenu(items, window_dip);
+        if (self) apply(picked);
     }
     return true;
 }
@@ -995,12 +1008,13 @@ size_t TextBox::HitIndex(Point local) const {
 void TextBox::CopyOrCut(bool cut) {
     if (!HasSelection() || password_) return;
     const std::wstring selection = text_.substr(SelectionStart(), SelectionEnd() - SelectionStart());
-    clipboard::Text(selection);
+    if (!clipboard::Text(selection)) return;   // 剪贴板被占用时保留原选区
     if (cut && !read_only_) {
         PushUndo();
         DeleteSelection();
+        WeakRef<TextBox> live(this);
         NotifyChanged();
-        NotifyImeCaret();
+        if (live) NotifyImeCaret();
     }
 }
 
@@ -1022,12 +1036,16 @@ void TextBox::Paste() {
         PushUndo();
         DeleteSelection();
         InsertText(filtered.data(), filtered.size());
+        WeakRef<TextBox> live(this);
         NotifyChanged();
-        NotifyImeCaret();
+        if (live) NotifyImeCaret();
     }
 }
 
 bool TextBox::OnKey(uint32_t vk) {
+    if (vk == VK_APPS || (vk == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))) {
+        return ShowContextMenu({absolute_.x + PadLeft(), absolute_.Bottom()});
+    }
     if (paragraph_mode_ && ime_comp_.empty() && ParagraphKey(vk)) return true;
     pending_high_surrogate_ = 0;
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -1231,7 +1249,6 @@ void TextBox::OnTextDrop(std::wstring_view text, Point window_dip) {
 }
 
 void TextBox::OnMouseDown(Point local, uint32_t buttons) {
-    EnsureEditMenu();
     if (buttons & MK_RBUTTON) {
         Focus();
         // 与系统编辑框一致：已有选区时右键不动选区（否则点到文字右侧空白就把全选折叠掉，菜单里剪切 / 复制全灰）。
@@ -1338,7 +1355,6 @@ void TextBox::OnMouseUp(Point local, uint32_t) {
         drop_preview_ = static_cast<size_t>(-1);
         Invalidate();
     }
-    EnsureEditMenu();
 }
 
 bool TextBox::OnAnimate(float dt_seconds) {
@@ -1499,7 +1515,7 @@ void TextBox::Draw(Painter& painter, const Theme& theme) {
                              ContentRole(), color);
         }
     }
-    if (focused_ && enabled_ && caret_on_ && !read_only_) {
+    if (focused_ && CanInteract() && caret_on_ && !read_only_) {
         const float caret_x = frame.x + pad + VisualCaretX() - scroll_x_;
         const float caret_y =
             multiline_ ? frame.y + top + CaretY(caret_) - scroll_y_ : line_caret_y;
@@ -1606,7 +1622,7 @@ void TextBox::Prepare(Painter& painter, const Theme& theme) {
     EnsureParagraph();
     auto& p = *paragraph_;
     const auto origin = Point{absolute_.x + PadLeft() - scroll_x_, absolute_.y + PadTop() - scroll_y_};
-    const auto color = enabled_ ? foreground_.value_or(theme.text) : theme.text_disabled;
+    const auto color = ParagraphInk(CanInteract(), foreground_, theme);
     p.layout.Prepare(painter, origin, color, text_backdrop_.value_or(theme.fill_input));
     p.selection.clear(); p.composition.clear();
     if (HasSelection() && ime_comp_.empty()) p.layout.Selection(SelectionStart(), SelectionEnd() - SelectionStart(), p.selection);
@@ -1621,7 +1637,7 @@ void TextBox::DrawParagraph(Painter& painter, const Theme& theme) {
     const Rect frame = absolute_;
     if (PaintChrome()) PaintField(painter, theme, frame, theme.radius_control, enabled_, hover_t_, focus_t_);
     const auto origin = Point{frame.x + PadLeft() - scroll_x_, frame.y + PadTop() - scroll_y_};
-    const auto color = enabled_ ? foreground_.value_or(theme.text) : theme.text_disabled;
+    const auto color = ParagraphInk(CanInteract(), foreground_, theme);
     const auto selection = selection_fill_.value_or(theme.fill_selected);
     painter.PushClip(PaintChrome() ? frame.Inset(1.0f, 1.0f) : frame);
     for (const auto& r : paragraph_->selection) painter.FillRect(r.Offset(origin.x, origin.y), selection);
@@ -1630,7 +1646,7 @@ void TextBox::DrawParagraph(Painter& painter, const Theme& theme) {
         const float y = origin.y + r.Bottom() - 1.0f;
         painter.DrawLine({origin.x + r.x, y}, {origin.x + r.Right(), y}, color, 1.0f);
     }
-    if (focused_ && enabled_ && caret_on_ && !read_only_) {
+    if (focused_ && CanInteract() && caret_on_ && !read_only_) {
         const auto& r = paragraph_->caret;
         painter.FillRect({origin.x + r.x, origin.y + r.y, std::max(1.0f / painter.Scale(), 1.0f), r.h}, color);
     }

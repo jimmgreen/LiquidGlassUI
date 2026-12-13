@@ -5,6 +5,7 @@
 #include "lg/Type.h"
 #include "lg/Core.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cwchar>
 
@@ -26,7 +27,8 @@ constexpr float kBounce = 0.2f, kVisualDuration = 0.2f;
 // Search 的输入框玻璃（glass-input.tsx OPTICS）
 constexpr float kTint = 0.74f;
 constexpr float kOutline = 0.13f;
-constexpr float kShadow = 1.74f, kShadowSoftness = 4.17f, kShadowOffset = 1.82f;
+// 液滴与输入框相邻时投影会叠加，减小下移和不透明度，避免盖住表单的说明文字。
+constexpr float kShadow = 0.82f, kShadowSoftness = 3.2f, kShadowOffset = 0.72f;
 constexpr float kFrostMip = 2.6f;                        // blur 3.5px
 
 float Lerp(float a, float b, float t) noexcept { return a + (b - a) * t; }
@@ -181,7 +183,7 @@ lg::Size Input::Measure(lg::Size available, const lg::Theme& theme) {
     (void)theme;
     const Metrics m = MetricsOf(size_);
     float w = width_;
-    if (available.w > 1.0f && available.w < 1.0e4f) w = std::min(w, available.w);
+    if (rt::Bounded(available.w)) w = std::min(w, available.w);
     return {w, m.h + Band() * 2.0f};
 }
 
@@ -204,9 +206,9 @@ float Input::PadRight() const {
 
 bool Input::Out() const noexcept {
     switch (action_) {
-    case Action::Step: return Enabled() && !ReadOnly();                 // 步进器一直在
-    case Action::Reveal: return !Text().empty() && Enabled();           // 有字才需要看
-    default: return clearable_ && !Text().empty() && Enabled() && !ReadOnly();
+    case Action::Step: return show_stepper_ && CanInteract() && !ReadOnly();
+    case Action::Reveal: return !Text().empty() && CanInteract();           // 有字才需要看
+    default: return clearable_ && !Text().empty() && CanInteract() && !ReadOnly();
     }
 }
 
@@ -256,10 +258,11 @@ void Input::Reveal(bool on) {
 }
 
 Input& Input::Number(double min, double max, double step, int decimals) {
+    if (!std::isfinite(min) || !std::isfinite(max)) return *this;
     action_ = Action::Step;
     min_ = std::min(min, max);
     max_ = std::max(min, max);
-    step_ = step > 0.0 ? step : 1.0;
+    step_ = step > 0.0 && std::isfinite(step) ? step : 1.0;
     decimals_ = std::clamp(decimals, 0, 6);
     value_ = std::clamp(value_, min_, max_);
     ShowValue();
@@ -268,43 +271,79 @@ Input& Input::Number(double min, double max, double step, int decimals) {
 }
 
 Input& Input::Value(double v) {
+    if (!std::isfinite(v) || (action_ == Action::Step && decimals_ == 0 && std::trunc(v) != v)) return *this;
     value_ = std::clamp(v, min_, max_);
     ShowValue();
     return *this;
 }
 
 void Input::ShowValue() {
-    wchar_t buf[64];
-    std::swprintf(buf, 64, L"%.*f", decimals_, value_);
-    Text(std::wstring_view(buf));
+    // 固定小数点，与进程区域设置无关。最大有限 double 需要 309 个整数位。
+    char buf[328];
+    const auto result = std::to_chars(buf, buf + sizeof(buf), value_, std::chars_format::fixed, decimals_);
+    if (result.ec != std::errc{}) return;
+    Text(std::wstring(buf, result.ptr));
     Select(Text().size(), Text().size());
     Invalidate();
 }
 
-void Input::Commit() {
-    if (action_ != Action::Step) return;
+Input& Input::ShowStepper(bool on) {
+    show_stepper_ = on;
+    Prime();
+    Invalidate();
+    return *this;
+}
+
+bool Input::ParseNumber(double& value) const {
+    if (action_ != Action::Step || Composing()) return false;
     const std::wstring& t = Text();
-    wchar_t* end = nullptr;
-    const double v = std::wcstod(t.c_str(), &end);
-    const bool ok = !t.empty() && end && *end == L'\0' && std::isfinite(v);
-    if (!ok) {
-        Shake();   // 非法：抖一下，回到上一个值
-        ShowValue();
-        return;
+    if (t.empty() || t.back() == L'.') return false;
+    const size_t dot = t.find(L'.');
+    if (dot != std::wstring::npos && t.size() - dot - 1 > static_cast<size_t>(decimals_)) return false;
+    if (t.find_first_not_of(L"0123456789.-") != std::wstring::npos) return false;
+    std::string ascii;
+    ascii.reserve(t.size());
+    for (wchar_t ch : t) ascii.push_back(static_cast<char>(ch));
+    const char* last = ascii.data() + ascii.size();
+    const auto result = std::from_chars(ascii.data(), last, value, std::chars_format::fixed);
+    return result.ec == std::errc{} && result.ptr == last && std::isfinite(value);
+}
+
+bool Input::TryValue(double& value) const {
+    double v;
+    if (!ParseNumber(v) || v < min_ || v > max_) return false;
+    value = v;
+    return true;
+}
+
+bool Input::Commit() {
+    if (action_ != Action::Step || Composing()) return false;
+    double v;
+    if (!ParseNumber(v) || (!auto_correct_ && (v < min_ || v > max_))) {
+        Shake();
+        if (auto_correct_) ShowValue();
+        return false;
     }
     const double old = value_;
     value_ = std::clamp(v, min_, max_);
     ShowValue();
     if (value_ != old && on_value_) on_value_(value_);
+    return true;
 }
 
 void Input::Step(int dir) {
-    if (action_ != Action::Step || dir == 0 || ReadOnly() || !Enabled()) return;
-    Commit();
+    if (action_ != Action::Step || dir == 0 || ReadOnly() || !CanInteract()) return;
+    lg::WeakRef<Input> self(this);
+    if (!Commit() || !self) return;
     const double old = value_;
     // 落到步长网格上（从 min 起算），再走一步。
     const double k = std::round((value_ - min_) / step_);
-    value_ = std::clamp(min_ + (k + static_cast<double>(dir)) * step_, min_, max_);
+    const double next = min_ + (k + static_cast<double>(dir)) * step_;
+    if (!std::isfinite(next) || (!auto_correct_ && (next < min_ || next > max_))) {
+        Shake();
+        return;
+    }
+    value_ = std::clamp(next, min_, max_);
     if (value_ == old) {
         Shake();   // 到头了
         return;
@@ -320,9 +359,13 @@ int Input::HalfAt(lg::Point local) const noexcept {
 
 bool Input::OnKey(uint32_t vk) {
     if (action_ == Action::Step) {
+        if (Composing()) return false;
         if (vk == 38) { Step(1); return true; }    // VK_UP
         if (vk == 40) { Step(-1); return true; }   // VK_DOWN
-        if (vk == 13) Commit();                    // VK_RETURN：先夹紧再交给 OnSubmit
+        if (vk == 13) {
+            lg::WeakRef<Input> self(this);
+            if (!Commit() || !self) return true;
+        }
     }
     return TextBox::OnKey(vk);
 }
@@ -336,8 +379,10 @@ bool Input::OnChar(wchar_t ch) {
 }
 
 void Input::OnFocusChanged(bool focused) {
+    const bool commit = !focused && action_ == Action::Step && commit_on_blur_ && !Composing();
+    lg::WeakRef<Input> self(this);
     TextBox::OnFocusChanged(focused);
-    if (!focused) Commit();
+    if (self && commit) Commit();
 }
 
 void Input::Clear() {
@@ -516,6 +561,10 @@ void Input::OnMouseLeave() {
 }
 
 void Input::OnMouseDown(lg::Point local, uint32_t buttons) {
+    if (buttons & rt::kMouseRight) {
+        TextBox::OnMouseDown(local, buttons);
+        return;
+    }
     pointer_ = local;
     // LIGHT：任何玻璃被按住时按点处的白光（相对框中心）。
     const Metrics m = MetricsOf(size_);
@@ -567,6 +616,8 @@ lg::CursorShape Input::CursorAt(lg::Point local) const {
 // ---- 绘制 ----
 
 void Input::Prime() {
+    // 构造期还没有时钟，等挂入控件树后由 Prepare 启动液滴和文字让位动画。
+    if (!HostOf()) return;
     const bool out = Out();
     if (out != out_) {
         out_ = out;
@@ -620,7 +671,7 @@ void Input::PaintGlass(lg::Painter& painter, const lg::Theme& theme, const lg::R
     g.rest_height = h;
     g.dark = dark;
     g.surface = PageOf(*this, theme).stage;
-    g.alpha = Enabled() ? 1.0f : 0.4f;
+    g.alpha = CanInteract() ? 1.0f : 0.4f;
     {
         kit::LayerLook look;
         look.tint = mat.tinted ? mat.tint : kTint;
@@ -680,6 +731,13 @@ void Input::PaintGlass(lg::Painter& painter, const lg::Theme& theme, const lg::R
         d.light.light.x += dx;
         lg::PaintGlass(painter, *this, d);
     }
+    // 内描边留在输入槽中，窄栏与表格裁剪时仍能看全，避开分离中的清除按钮。
+    if (FocusVisible()) DrawFocusRing(painter, body, h * 0.5f, -2.0f);
+    else if (HasFocus() && CanInteract()) {
+        auto color = PageOf(*this, theme).ring;
+        color.a *= 0.65f;
+        painter.StrokeRoundedRect(body.Inset(0.75f, 0.75f), h * 0.5f - 0.75f, color, 1.25f);
+    }
 }
 
 void Input::PaintExtras(lg::Painter& painter, const lg::Theme& theme, bool prepare) {
@@ -687,7 +745,8 @@ void Input::PaintExtras(lg::Painter& painter, const lg::Theme& theme, bool prepa
     const bool dark = PageOf(*this, theme).dark;
     const lg::Rect f = Field();
     lg::Color ink = dark ? lg::Color{1.0f, 1.0f, 1.0f, 1.0f} : neutral::k900;
-    if (!Enabled()) ink.a *= 0.4f;
+    // 前后缀还会再乘 0.6，禁用数值的单位也应清晰可辨。
+    if (!CanInteract()) ink.a *= 0.68f;
     const lg::Color back = PageOf(*this, theme).stage;
 
     // Start / End：60% 不透明

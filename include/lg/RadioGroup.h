@@ -49,7 +49,10 @@ protected:
     }
     std::wstring AutomationName() const override;
 
+    // 分散布置的单选按钮也沿用同一套玻璃帽、文字与按压反馈。
+    void SingleChecked(bool on);
 private:
+    bool single_checked_ = true;
     struct Entry {
         std::wstring label, description;
         LabelBlock text;

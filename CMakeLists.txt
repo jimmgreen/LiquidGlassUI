@@ -3,11 +3,24 @@
 cmake_minimum_required(VERSION 3.25)
 project(liquidglass LANGUAGES CXX RC)
 
+# 中文 MSVC 在 UTF-8 控制台中可能被 CMake 按本地代码页解码，导致 Ninja 丢弃所有头文件依赖。
+# 只在独立构建中用编译器实际输出核对前缀，不更改上层工程或控制台的设置。
+if(PROJECT_IS_TOP_LEVEL AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja"
+   AND NOT CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "^(Note:|注意:)")
+    set(_lg_probe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/lg_includes.cpp")
+    file(WRITE "${_lg_probe}" "#include <stddef.h>\n")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /nologo /showIncludes /Zs /TP "${_lg_probe}"
+        OUTPUT_VARIABLE _lg_out ERROR_VARIABLE _lg_err ENCODING UTF-8)
+    if("${_lg_out}${_lg_err}" MATCHES "(注意: +包含文件: +)")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_1}")
+    endif()
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(LG_BUILD_EXAMPLES "Build lg_gallery" ${PROJECT_IS_TOP_LEVEL})
-option(LG_BUILD_TESTS "Build lg_optics_test" ${PROJECT_IS_TOP_LEVEL})
+option(LG_BUILD_TESTS "Build LiquidGlassUI tests" ${PROJECT_IS_TOP_LEVEL})
 
 # ---- 独立守卫：库里不许再出现 lumen（旧界面库已拆除） ----
 file(GLOB_RECURSE _lg_sources CONFIGURE_DEPENDS
@@ -147,6 +160,20 @@ add_library(liquidglass STATIC
     src/controls/overlay.cpp
     src/controls/context_menu.cpp
     src/controls/file_dialog.cpp
+    src/controls/combo_box.cpp
+    src/controls/number_box.cpp
+    src/controls/token_box.cpp
+    src/controls/data_grid.cpp
+    src/controls/content_dialog.cpp
+    src/controls/busy_overlay.cpp
+    src/controls/drawer.cpp
+    src/controls/form_field.cpp
+    src/controls/form.cpp
+    src/controls/settings_card.cpp
+    src/controls/empty_state.cpp
+    src/controls/image_view.cpp
+    src/controls/tab_control.cpp
+    src/controls/radio_button.cpp
     "${LG_SHADER_HDR}"
     "${LG_GATHER_HDR}"
     "${LG_WAVE_HDR}")
@@ -221,10 +248,24 @@ if(LG_BUILD_TESTS)
     add_executable(lg_property_test tests/property_test.cpp)
     target_include_directories(lg_property_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/shaders" "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_options(lg_property_test PRIVATE /utf-8)
+    # 控件交互、键盘导航、布局与内存资源。
+    add_executable(lg_controls_test tests/controls_test.cpp)
+    target_compile_options(lg_controls_test PRIVATE /utf-8 /permissive-)
+    target_compile_definitions(lg_controls_test PRIVATE "LG_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/examples/gallery/\"")
+    target_link_libraries(lg_controls_test PRIVATE liquidglass)
     # 独立底层：WARP 离屏渲染，读回像素断言（无窗口、无 LUMEN）。
     add_executable(lg_runtime_test tests/runtime_test.cpp)
     target_link_libraries(lg_runtime_test PRIVATE lg_runtime d3d11 dxgi)
     target_include_directories(lg_runtime_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_definitions(lg_runtime_test PRIVATE "LG_TEST_FONT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/examples/gallery/fonts\"")
     target_compile_options(lg_runtime_test PRIVATE /utf-8 /W4 /permissive-)
+
+    # 测试程序本身不链接运行时，确保能真正卸载包含窗口类和 D2D 缓存的 DLL。
+    add_library(lg_hosted_probe MODULE tests/hosted_test.cpp)
+    target_link_libraries(lg_hosted_probe PRIVATE liquidglass)
+    target_compile_options(lg_hosted_probe PRIVATE /utf-8 /W4 /permissive-)
+    add_executable(lg_hosted_test tests/hosted_loader.cpp)
+    add_dependencies(lg_hosted_test lg_hosted_probe)
+    target_link_libraries(lg_hosted_test PRIVATE ole32)
+    target_compile_options(lg_hosted_test PRIVATE /utf-8 /W4 /permissive-)
 endif()

@@ -1007,6 +1007,15 @@ void NestedScrollTests() {
     const rt::Rect b = sv.AbsoluteBounds();
     std::printf("nested sv: %.1f %.1f %.1f %.1f content %.1f\n", b.x, b.y, b.w, b.h, sv.ContentHeight());
     Check(RectIs(b, 0, 50, 300, 150, 0.5f) && Near(sv.ContentHeight(), 600, 0.5f), "Grow 的 ScrollViewer 取剩余高度");
+    tree.SetClientSize({300, 720});
+    tree.Layout();
+    Check(Near(list.AbsoluteBounds().h, 600, 0.5f), "默认保留内容自然高度");
+    sv.FillViewport();
+    tree.Layout();
+    Check(Near(list.AbsoluteBounds().h, 670, 0.5f), "FillViewport 将单个面板撑满剩余空间");
+    tree.SetClientSize({300, 200});
+    tree.Layout();
+    Check(Near(list.AbsoluteBounds().h, 600, 0.5f), "缩小视口后仍保留完整内容");
     tree.Wheel({50, 120}, -1.0f);
     Settle(tree);
     Check(sv.OffsetY() > 40.0f, "嵌套视口滚轮可滚");
@@ -1242,6 +1251,43 @@ struct MenuTree : rt::Tree {
     int ime_syncs = 0;
     void HostImeCaretChanged() override { ++ime_syncs; }
 };
+
+// 窗口默认暗色，玻璃页可以单独切换为浅色。用实际字形验证两种方向及重新启用。
+void DisabledParagraphInkTests() {
+    Canvas cv;
+    if (!cv.Init(180, 48)) {
+        Check(false, "禁用文字绘制设备");
+        return;
+    }
+    rt::Painter painter;
+    rt::Tree tree;
+    auto& field = tree.EmplaceRoot<rt::TextBox>();
+    field.WordWrap(false).Chrome(false).Text(L"888888");
+    tree.SetClientSize({180, 48});
+    for (const bool dark : {false, true}) {
+        const float bg = dark ? 0.0f : 1.0f;
+        const float ink = 1.0f - bg;
+        field.Foreground({ink, ink, ink, 1}).TextBackdrop({bg, bg, bg, 1});
+        float dim = 0;
+        for (const bool enabled : {false, true}) {
+            field.Enabled(enabled);
+            Check(cv.Frame(1, [&](rt::Painter& p) {
+                p.FillRect({0, 0, 180, 48}, {bg, bg, bg, 1});
+                tree.Paint(p);
+            }, painter), "禁用与重新启用文字帧");
+            float peak = 0;
+            for (UINT y = 0; y < cv.h; ++y)
+                for (UINT x = 0; x < cv.w; ++x)
+                    peak = (std::max)(peak, std::abs(cv.At(x, y).r - bg));
+            if (!enabled) {
+                dim = peak;
+                Check(dim > 0.36f, "禁用文字在局部明暗背景上仍可读");
+            } else {
+                Check(peak > dim + 0.12f, "重新启用时恢复文字对比度");
+            }
+        }
+    }
+}
 
 void TextBoxTests() {
     MenuTree tree;
@@ -2140,6 +2186,7 @@ int main() {
     ScrollTests();
     NestedScrollTests();
     DropTests();
+    DisabledParagraphInkTests();
     TextBoxTests();
     WindowTests();
     AppShellTests();

@@ -8,6 +8,7 @@
 //   · 控件销毁（HostForget）/ 窗口销毁时断开 provider：link 置空后外部再调用一律 UIA_E_ELEMENTNOTAVAILABLE；
 //   · 焦点、值、名称、开关、范围、展开、选中、实时区域变化 → UiaRaise*（UiaClientsAreListening 为假时不建节点、不发事件）。
 #include "lg/runtime/Window.h"
+#include "hosted.h"
 #include "lg/runtime/Panel.h"
 
 #include <windows.h>
@@ -90,13 +91,6 @@ SAFEARRAY* RuntimeId(uintptr_t key, int item) {
     return sa;
 }
 
-bool ChainUsable(const Control* c) noexcept {
-    for (const Control* n = c; n; n = n->Parent()) {
-        if (!n->Visible() || !n->Enabled()) return false;
-    }
-    return true;
-}
-
 std::atomic<unsigned> g_live_providers{0};
 
 }  // namespace
@@ -164,6 +158,7 @@ struct UiaNode final : IRawElementProviderSimple,
     // ---- IUnknown ----
     ULONG STDMETHODCALLTYPE AddRef() override { return refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override {
+        detail::NativeCallback callback;
         const ULONG n = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
         if (n == 0) delete this;
         return n;
@@ -239,9 +234,10 @@ struct UiaNode final : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override {
+        detail::NativeCallback callback;
         if (!Available()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (Ghost() || root) return S_OK;
-        if (T()->Focusable() && ChainUsable(T())) W()->HostSetFocus(T());
+        if (T()->Focusable() && T()->CanInteract()) W()->HostSetFocus(T());
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** ret) override {
@@ -263,10 +259,12 @@ struct UiaNode final : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Invoke() override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         return T()->AutomationInvoke() ? S_OK : UIA_E_INVALIDOPERATION;
     }
     HRESULT STDMETHODCALLTYPE Toggle() override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         return T()->AutomationToggle() ? S_OK : UIA_E_INVALIDOPERATION;
     }
@@ -279,6 +277,7 @@ struct UiaNode final : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         if (T()->AutomationIsReadOnly()) return UIA_E_ELEMENTNOTENABLED;
         return T()->AutomationSetValue(value ? value : L"") ? S_OK : E_INVALIDARG;
@@ -299,6 +298,7 @@ struct UiaNode final : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetValue(double value) override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         if (T()->AutomationIsReadOnly()) return UIA_E_ELEMENTNOTENABLED;
         if (value < T()->AutomationRangeMin() || value > T()->AutomationRangeMax()) return E_INVALIDARG;
@@ -337,10 +337,12 @@ struct UiaNode final : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Expand() override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         return T()->AutomationExpand() ? S_OK : UIA_E_INVALIDOPERATION;
     }
     HRESULT STDMETHODCALLTYPE Collapse() override {
+        detail::NativeCallback callback;
         if (HRESULT hr = Guard(); FAILED(hr)) return hr;
         return T()->AutomationCollapse() ? S_OK : UIA_E_INVALIDOPERATION;
     }
@@ -366,6 +368,7 @@ struct UiaNode final : IRawElementProviderSimple,
         return Available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE Select() override {
+        detail::NativeCallback callback;
         if (!Available()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!T()) return UIA_E_INVALIDOPERATION;
         if (!T()->Enabled()) return UIA_E_ELEMENTNOTENABLED;
@@ -430,6 +433,7 @@ UiaNode* UiaNode::NodeFor(Window* w, Control* c) {
 }
 
 HRESULT UiaNode::GetPropertyValue(PROPERTYID id, VARIANT* ret) {
+    detail::NativeCallback callback;
     if (!ret) return E_POINTER;
     VariantInit(ret);
     if (!Available()) return UIA_E_ELEMENTNOTAVAILABLE;
@@ -457,16 +461,16 @@ HRESULT UiaNode::GetPropertyValue(PROPERTYID id, VARIANT* ret) {
         if (t && !Ghost() && !t->AccessibleHelp().empty()) SetBstr(ret, t->AccessibleHelp());
         return S_OK;
     case UIA_IsEnabledPropertyId:
-        SetBool(ret, !t || ChainUsable(t));
+        SetBool(ret, !t || t->CanInteract());
         return S_OK;
     case UIA_IsOffscreenPropertyId:
         if (t && !Ghost()) {
             const Rect b = t->AbsoluteBounds();
-            SetBool(ret, b.w <= 0.0f || b.h <= 0.0f || !ChainUsable(t));
+            SetBool(ret, b.w <= 0.0f || b.h <= 0.0f || !t->CanInteract());
         }
         return S_OK;
     case UIA_IsKeyboardFocusablePropertyId:
-        SetBool(ret, t && !Ghost() && t->Focusable() && ChainUsable(t));
+        SetBool(ret, t && !Ghost() && t->Focusable() && t->CanInteract());
         return S_OK;
     case UIA_HasKeyboardFocusPropertyId:
         SetBool(ret, root ? W()->Focused() == nullptr : (t && !Ghost() && W()->Focused() == t));

@@ -156,6 +156,19 @@ lg::Color WithAlpha(lg::Color c, float a) noexcept {
     c.a *= a;
     return c;
 }
+
+// 选中值用蓝色玻璃保留，鼠标掠过其他项时只铺一层中性高光，键盘另有细描边。
+void PaintMenuRow(lg::Painter& painter, const PageColors& page, const lg::Rect& r, bool selected,
+                  bool hot, bool keyboard, float alpha, bool soft = false) {
+    if (r.w < 2.0f || r.h < 2.0f || (!selected && !hot)) return;
+    const auto row = r.Inset(0.75f, 1.0f);
+    const float radius = std::min(kItemR, row.h * 0.36f);
+    const auto tint = selected ? page.ring : page.foreground;
+    const float strength = selected ? (page.dark ? 0.32f : 0.18f) : (soft ? (page.dark ? 0.13f : 0.085f) : 0.11f);
+    painter.FillRoundedRectLinear(row, radius, WithAlpha(tint, strength * 0.65f * alpha), WithAlpha(tint, strength * alpha));
+    if (selected || keyboard)
+        painter.StrokeRoundedRect(row, radius, WithAlpha(page.ring, alpha * (keyboard ? 0.88f : 0.38f)), keyboard ? 1.5f : 0.85f);
+}
 }  // namespace
 
 Popup::~Popup() { Detach(); }
@@ -163,12 +176,19 @@ Popup::~Popup() { Detach(); }
 void Popup::ItemsChanged() {
     laid_ = false;
     content_width_ = -1.0f;
+    selected_hint_ = highlight_ = press_slot_ = -1;
+    drag_offset_ = -1.0f;
+    scroll_ = 0.0f;
+    if (open_) {
+        if (items_.empty()) Close();
+        else Layout();
+    }
     Repaint();
 }
 
 // ---- 尺寸与布局 ----
 
-lg::Size Popup::Measure(lg::Size, const lg::Theme&) {
+lg::Size Popup::Measure(lg::Size available, const lg::Theme&) {
     label_.Set(label_text_, type::kBody, type::kMedium);
     value_run_.Set(TriggerText(), look_.font, look_.weight);
     const float top = label_text_.empty() ? 0.0f : kLabelLine + kLabelGap;
@@ -181,8 +201,9 @@ lg::Size Popup::Measure(lg::Size, const lg::Theme&) {
             if (look_.chevron) w += look_.gap + kIcon;
         }
     }
-    laid_ = false;
-    return {w, top + look_.height};
+    // 等高列表的宽高由 Layout 校验。父级重新测量不应丢弃整张选项表。
+    if (look_.max_list <= 0.0f) laid_ = false;
+    return {rt::Bounded(available.w) ? std::min(w, available.w) : w, top + look_.height};
 }
 
 float Popup::NaturalPanelWidth() {
@@ -217,16 +238,32 @@ void Popup::Layout() {
     const uint32_t font_generation = engine::FontGeneration();
     if (layout_font_generation_ != font_generation) {
         layout_font_generation_ = font_generation;
+        slot_runs_.clear();
+        side_runs_.clear();
         content_width_ = -1.0f;
         laid_ = false;
     }
-    const float want_w = look_.match_width ? absolute_.w : NaturalPanelWidth();
-    if (laid_ && std::fabs(want_w - panel_w_) < 0.01f) return;
+    float want_w = look_.match_width ? absolute_.w : NaturalPanelWidth();
+    if (look_.match_width && host_) {
+        // 小列的下拉面板可以比触发器宽。不能为计算宽度而遍历测量几千个选项。
+        const float room = std::max(1.0f, host_->AbsoluteBounds().w - 16.0f);
+        want_w = std::min(room, std::max(want_w, 136.0f));
+    }
+    float limit = look_.max_list;
+    if (limit > 0.0f && host_) {
+        const auto a = TriggerRect(), hb = host_->AbsoluteBounds();
+        const float space = std::max(a.y - hb.y, hb.Bottom() - a.Bottom()) - 8.0f - look_.side_offset - look_.pad * 2;
+        limit = std::min(limit, std::max(1.0f, std::floor(space / look_.row_height)) * look_.row_height);
+    }
+    if (laid_ && std::fabs(want_w - panel_w_) < 0.01f && list_limit_ == limit) return;
+    list_limit_ = limit;
     laid_ = true;
     panel_w_ = want_w;
-    const float iw = panel_w_ - look_.pad * 2.0f;
+    const float iw = std::max(0.0f, panel_w_ - look_.pad * 2.0f);
     slots_.clear();
+    slots_.reserve(items_.size());
     run_base_.clear();
+    run_base_.reserve(items_.size());
     int runs = 0;
     float y = 0.0f;
     TextRun probe;
@@ -235,7 +272,7 @@ void Popup::Layout() {
         const PopupItem& it = items_[i];
         Slot s;
         s.item = i;
-        float h = kItemH;
+        float h = look_.row_height;
         if (!look_.list && !slots_.empty()) {
             // Popover：gap-3；说明紧跟标题（-mt-2）；关闭按钮之间 gap-1.5。
             float gap = kContentGap;
@@ -280,12 +317,15 @@ void Popup::Layout() {
         slots_.push_back(std::move(s));
         prev = it.kind;
     }
-    slot_runs_.clear();
-    slot_runs_.resize(static_cast<size_t>(runs));
-    side_runs_.clear();
-    side_runs_.resize(slots_.size());
-    panel_h_ = y + look_.pad * 2.0f;
-    if (look_.max_list > 0.0f) panel_h_ = std::min(panel_h_, look_.max_list + look_.pad * 2.0f);
+    scroll_max_ = limit > 0.0f ? std::max(0.0f, y - limit) : 0.0f;
+    // 等高选项一项一行，循环复用可见范围。多行说明仍保留每段独立的排版。
+    const bool bounded = scroll_max_ > 0 && static_cast<size_t>(runs) == slots_.size();
+    const size_t visible = bounded ? static_cast<size_t>(std::ceil(limit / look_.row_height)) + 1 : slots_.size();
+    slot_runs_.resize(bounded ? visible : static_cast<size_t>(runs));
+    side_runs_.resize(visible);
+    panel_h_ = y - scroll_max_ + look_.pad * 2.0f;
+    scroll_ = std::min(scroll_, scroll_max_);
+    RevealHighlight();
 }
 
 lg::Rect Popup::TriggerRect() const {
@@ -355,7 +395,45 @@ lg::Rect Popup::PanelRect(const lg::Rect& a) const {
 
 lg::Rect Popup::SlotRect(const lg::Rect& c, int i) const {
     const lg::Rect& r = slots_[static_cast<size_t>(i)].r;
-    return {c.x + look_.pad + r.x, c.y + look_.pad + r.y, r.w, r.h};
+    return {c.x + look_.pad + r.x, c.y + look_.pad + r.y - scroll_, std::max(0.0f, r.w - (scroll_max_ > 0.0f ? 8.0f : 0.0f)), r.h};
+}
+
+// 限高列表仅含等高选项。绘制、命中和入场时钟共用同一可见范围。
+int Popup::FirstVisible() const { return static_cast<int>(scroll_ / look_.row_height); }
+
+int Popup::VisibleCount() const {
+    if (scroll_max_ <= 0.0f) return static_cast<int>(slots_.size());
+    return std::min(static_cast<int>(slots_.size()) - FirstVisible(), static_cast<int>(list_limit_ / look_.row_height) + 1);
+}
+
+void Popup::RevealHighlight() {
+    if (scroll_max_ <= 0.0f || !Pickable(highlight_)) return;
+    const auto& r = slots_[static_cast<size_t>(highlight_)].r;
+    scroll_ = std::clamp(scroll_, r.Bottom() - list_limit_, r.y);
+}
+
+lg::Rect Popup::Thumb(const lg::Rect& c) const {
+    const auto view = c.Inset(look_.pad, look_.pad);
+    return rt::MakeScrollThumb(view, list_limit_ + scroll_max_, scroll_, drag_offset_ >= 0.0f ? 1.0f : 0.5f,
+                               true, 4.0f, 0.0f, 14.0f).rect;
+}
+
+void Popup::DragThumb(const lg::Rect& c, float y) {
+    const float travel = list_limit_ - 8.0f - Thumb(c).h;
+    if (travel <= 0.0f) return;
+    scroll_ = scroll_max_ * kit::Saturate((y - c.y - look_.pad - 4.0f - drag_offset_) / travel);
+    highlight_ = press_slot_ = -1;
+    Repaint();
+}
+
+bool Popup::TopWheel(lg::Point p, float delta) {
+    if (!open_ || scroll_max_ <= 0.0f || !Inside(PanelRect(TriggerRect()), p)) return false;
+    by_key_ = false;
+    scroll_ = std::clamp(scroll_ - delta * 2.0f * look_.row_height, 0.0f, scroll_max_);
+    press_slot_ = -1;
+    highlight_ = SlotAt(p);
+    Repaint();
+    return true;
 }
 
 bool Popup::Pickable(int i) const {
@@ -369,7 +447,9 @@ bool Popup::Pickable(int i) const {
 int Popup::SlotAt(lg::Point p) const {
     if (!attached_ || !open_) return -1;
     const lg::Rect c = PanelRect(TriggerRect());
-    for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+    if (!Inside(c.Inset(look_.pad, look_.pad), p)) return -1;
+    const int end = FirstVisible() + VisibleCount();
+    for (int i = FirstVisible(); i < end; ++i) {
         if (Pickable(i) && Inside(SlotRect(c, i), p)) return i;
     }
     return -1;
@@ -567,7 +647,7 @@ Popup::Frame Popup::Geometry() const {
 // ---- 弹簧 ----
 
 bool Popup::StepItems(float goal, float dt, bool still, float fixed) {
-    const float count = static_cast<float>(slots_.size());
+    const float count = static_cast<float>(VisibleCount());
     if (Grows()) {
         // 整个列表一开始就在原位：玻璃盖过去时显出来；关上时内容先走（0.12 s）。
         const float follows = still ? goal : kit::Smooth(kMenuContentFrom, kMenuContentTo, kit::Saturate(open_s_.x));
@@ -601,7 +681,7 @@ bool Popup::StepItems(float goal, float dt, bool still, float fixed) {
 }
 
 float Popup::ItemIn(int i) const {
-    const float all = static_cast<float>(slots_.size()) * kItemsGap + kItemsFade;
+    const float all = static_cast<float>(VisibleCount()) * kItemsGap + kItemsFade;
     return kit::Saturate((std::min(reveal_, all) - static_cast<float>(i) * kItemsGap) / kItemsFade);
 }
 
@@ -699,7 +779,7 @@ bool Popup::Advance(float dt, bool still) {
     // 关上 = 开法倒着放：同样的帧，反过来。
     if (goal <= 0.0f && rewind_ < 0.0f && rec_.size() > 1 && open_s_.x > 0.004f) {
         // 跳过已经静止的尾巴，那里没有看得见的东西可以倒回。
-        const float shown = static_cast<float>(slots_.size()) * kItemsGap + kItemsFade;
+        const float shown = static_cast<float>(VisibleCount()) * kItemsGap + kItemsFade;
         size_t i = rec_.size() - 1;
         while (i > 0 && rec_[i].open >= 0.995f && rec_[i].bridge <= 0.02f && rec_[i].reveal >= shown) --i;
         rewind_ = rec_[std::min(i + 1, rec_.size() - 1)].t;
@@ -892,19 +972,29 @@ void Popup::Repaint() {
 
 void Popup::SetOpen(bool open, bool by_key) {
     if (open == open_) return;
-    if (open && items_.empty()) return;
+    if (open && (items_.empty() || !CanInteract())) return;
     open_ = open;
+    drag_offset_ = -1.0f;
     by_key_ = by_key;
     press_slot_ = -1;
     if (!open) CloseSub();
     if (open) {
-        Layout();
         Attach();
-        highlight_ = -1;
-        if (by_key) {
+        Layout();
+        scroll_ = 0.0f;
+        if (!MayHaveSelection()) selected_hint_ = -1;
+        else if (!Pickable(selected_hint_) || !Selected(slots_[selected_hint_].item)) {
+            selected_hint_ = -1;
             for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
-                if (Selected(slots_[static_cast<size_t>(i)].item)) highlight_ = i;
+                if (Pickable(i) && Selected(slots_[i].item)) {
+                    selected_hint_ = i;
+                    break;
+                }
             }
+        }
+        highlight_ = selected_hint_;
+        RevealHighlight();
+        if (by_key) {
             if (highlight_ < 0 && look_.list) highlight_ = FirstPickable(0, 1);
             // 不经按下打开（键盘）：光从控件中心起。
             if (!pressed_ && glow_hold_ <= 0.0f && glow_.x < 0.08f) Light({}, 1.0f, false, true, true);
@@ -985,6 +1075,7 @@ bool Popup::OnKey(uint32_t vk) {
         }
         return false;
     }
+    by_key_ = true;
     if (sub_focus_ && sub_want_ >= 0) {
         const int m = static_cast<int>(items_[static_cast<size_t>(slots_[static_cast<size_t>(sub_want_)].item)].sub.size());
         switch (vk) {
@@ -1035,24 +1126,40 @@ bool Popup::OnKey(uint32_t vk) {
             OpenSub(highlight_, true);
         }
         return true;
+    case 34:  // Page Down
+    case 33: { // Page Up
+        if (scroll_max_ <= 0.0f) return false;
+        const int dir = vk == 34 ? 1 : -1;
+        const int page = static_cast<int>(list_limit_ / look_.row_height);
+        const int to = std::clamp(highlight_ + dir * page, 0, n - 1);
+        highlight_ = FirstPickable(to, dir);
+        if (highlight_ < 0) highlight_ = FirstPickable(to, -dir);
+        RevealHighlight();
+        Repaint();
+        return true;
+    }
     case kVkDown: {
         const int next = FirstPickable(highlight_ < 0 ? 0 : highlight_ + 1, 1);
         if (next >= 0) highlight_ = next;
+        RevealHighlight();
         Repaint();
         return true;
     }
     case kVkUp: {
         const int prev = FirstPickable(highlight_ < 0 ? n - 1 : highlight_ - 1, -1);
         if (prev >= 0) highlight_ = prev;
+        RevealHighlight();
         Repaint();
         return true;
     }
     case kVkHome:
         highlight_ = FirstPickable(0, 1);
+        RevealHighlight();
         Repaint();
         return true;
     case kVkEnd:
         highlight_ = FirstPickable(n - 1, -1);
+        RevealHighlight();
         Repaint();
         return true;
     case kVkReturn:
@@ -1070,13 +1177,14 @@ bool Popup::OnKey(uint32_t vk) {
     }
 }
 
-bool Popup::CapturesTop(lg::Point) const {
+bool Popup::CapturesTop(lg::Point p) const {
     // 打开时整页都归它（UI SDK：外面按一下就关）；关的路上不拦。
-    return attached_ && open_;
+    return attached_ && open_ && CanInteract() && (!look_.panel_only || !Inside(TriggerRect(), p));
 }
 
 void Popup::TopMouseDown(lg::Point p, uint32_t) {
-    if (!open_) return;
+    if (!open_ || !CanInteract()) return;
+    by_key_ = false;
     const lg::Rect a = TriggerRect();
     const lg::Rect c = PanelRect(a);
     {
@@ -1092,6 +1200,13 @@ void Popup::TopMouseDown(lg::Point p, uint32_t) {
     const bool in_panel = Inside(c, p);
     if (in_panel || !Inside(a, p)) {
         if (in_panel) {
+            FocusPanelOwner();
+            if (scroll_max_ > 0.0f && p.x >= c.Right() - look_.pad - 8.0f) {
+                const auto thumb = Thumb(c);
+                drag_offset_ = p.y >= thumb.y && p.y <= thumb.Bottom() ? p.y - thumb.y : thumb.h * 0.5f;
+                DragThumb(c, p.y);
+                return;
+            }
             const int i = SlotAt(p);
             if (i >= 0) {
                 press_slot_ = i;
@@ -1113,6 +1228,11 @@ void Popup::TopMouseDown(lg::Point p, uint32_t) {
 
 void Popup::TopMouseMove(lg::Point p, uint32_t) {
     if (!open_) return;
+    if (by_key_) { by_key_ = false; Repaint(); }
+    if (drag_offset_ >= 0.0f && scroll_max_ > 0.0f) {
+        DragThumb(PanelRect(TriggerRect()), p.y);
+        return;
+    }
     {
         const SubGeo g = SubGeometry(Geometry());
         if (g.on && g.p > 0.3f && Inside(g.card, p)) {
@@ -1142,6 +1262,11 @@ void Popup::TopMouseMove(lg::Point p, uint32_t) {
 }
 
 void Popup::TopMouseUp(lg::Point p, uint32_t) {
+    if (drag_offset_ >= 0.0f) {
+        drag_offset_ = -1.0f;
+        Repaint();
+    }
+    if (!CanInteract()) { Close(); return; }
     if (sub_press_ >= 0) {
         const int r = sub_press_;
         sub_press_ = -1;
@@ -1162,7 +1287,7 @@ void Popup::TopMouseUp(lg::Point p, uint32_t) {
 }
 
 void Popup::TopMouseLeave() {
-    if (highlight_ >= 0 && open_) {
+    if (highlight_ >= 0 && open_ && !by_key_) {
         highlight_ = -1;
         Repaint();
     }
@@ -1207,13 +1332,13 @@ void Popup::PaintGlasses(lg::Painter& painter, const lg::Theme& theme, const Fra
 
     const GlassShape body_shape{tr, std::min(f.hx, f.hy)};
     const GlassShape blob_shape{br, f.br};
-    const bool fused = blob && !f.parted && Stretches();
+    const bool fused = blob && !f.parted && Stretches() && !look_.panel_only;
     // Grow：一个形状，控件的玻璃（清透、有光）在 0–0.3 之间让位给卡片的玻璃。
     const bool grow_one = Grows() && blob;
     const bool morph_card = Morphs() && blob;
 
     // 触发器：按钮的玻璃（自己的光与投影；投影随面板打开加深）。Morph：随面板落定让位给卡片。
-    if (!(morph_card && f.parted) && !(grow_one && f.card >= 0.999f)) {
+    if (!look_.panel_only && !(morph_card && f.parted) && !(grow_one && f.card >= 0.999f)) {
         GlassPaint g;
         g.shape = grow_one ? blob_shape : body_shape;
         g.material = ResolveMaterial();
@@ -1221,7 +1346,7 @@ void Popup::PaintGlasses(lg::Painter& painter, const lg::Theme& theme, const Fra
         g.press = sw_press_.x;
         g.dark = dark;
         g.surface = Surface(theme);
-        g.alpha = (Enabled() ? 1.0f : 0.4f) * (morph_card || grow_one ? 1.0f - f.card : 1.0f);
+        g.alpha = (CanInteract() ? 1.0f : 0.4f) * (morph_card || grow_one ? 1.0f - f.card : 1.0f);
         FillLight(g, grow_one ? CenterRect(f.bx, f.by, f.bhx, f.bhy) : tr, dark);
         g.light.glow = {f.lit_x, f.lit_y};
         g.light.glow_radius = f.lit_r;
@@ -1316,10 +1441,11 @@ void Popup::PaintGlasses(lg::Painter& painter, const lg::Theme& theme, const Fra
 }
 
 void Popup::PaintTrigger(lg::Painter& painter, const lg::Theme& theme, const Frame& f, bool prepare) {
+    if (look_.panel_only) return;
     const lg::Rect& a = f.a;
     if (f.label <= 0.002f) return;
     lg::Color ink = GlassInk(theme);
-    if (!Enabled()) ink.a *= 0.4f;
+    if (!CanInteract()) ink.a *= 0.56f;
     ink.a *= f.label;
     const lg::Color back = Surface(theme);
     // MENU：标签随玻璃离开时变软（labelBlur × away）；Morph 的 labelBlur 为 0。
@@ -1364,6 +1490,7 @@ void Popup::PaintTrigger(lg::Painter& painter, const lg::Theme& theme, const Fra
             if (!prepare) icon_at(look_.lead, {x, a.y + (a.h - kIcon) * 0.5f, kIcon, kIcon}, tone(letter(0)));
             x += kIcon + look_.gap;
         }
+        if (look_.spread) painter.PushClip({x, a.y, std::max(0.0f, a.Right() - x - look_.pad_r - kIcon - look_.gap), a.h});
         if (letters_ < 0.0f) {
             run_at(value_run_, {x, ty}, ink);
         } else {
@@ -1390,6 +1517,7 @@ void Popup::PaintTrigger(lg::Painter& painter, const lg::Theme& theme, const Fra
                 run_at(char_runs_[i], at, c);
             }
         }
+        if (look_.spread) painter.PopClip();
         if (look_.chevron && !prepare) {
             const float cx = look_.spread ? a.Right() - look_.pad_r - kIcon : x + value_run_.Size().w + look_.gap;
             lg::Color chev = tone(letter(0));
@@ -1436,15 +1564,21 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
         painter.PushTranslate(f.rx, f.ry);
         painter.PushScale({c.x + c.w * 0.5f, c.y + c.h * 0.5f}, f.kx, f.ky);
     }
-    for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
-        const Slot& s = slots_[static_cast<size_t>(i)];
-        const PopupItem& it = items_[static_cast<size_t>(s.item)];
-        const float in = morphs || Grows() ? 1.0f : ItemIn(i);
-        const float alpha = out_ * in * (it.disabled ? 0.4f : 1.0f);
+    if (look_.max_list > 0.0f) {
+        lg::Rect clip = c.Inset(look_.pad, look_.pad);
+        if (scroll_max_ > 0.0f) clip.w = std::max(0.0f, clip.w - 8.0f);
+        painter.PushClip(clip);
+    }
+    const int first = FirstVisible(), end = first + VisibleCount();
+    for (int i = first; i < end; ++i) {
+        const Slot& slot = slots_[static_cast<size_t>(i)];
+        const PopupItem& it = items_[static_cast<size_t>(slot.item)];
+        const float in = morphs || Grows() ? 1.0f : ItemIn(i - first);
+        const float alpha = out_ * in * (it.disabled ? 0.46f : 1.0f);
         if (alpha <= 0.002f) continue;
         lg::Rect r = SlotRect(c, i);
         r.y += (1.0f - in) * 6.0f;   // 上移 6px 到位
-        TextRun& run = slot_runs_[static_cast<size_t>(run_base_[static_cast<size_t>(i)])];
+        TextRun& run = slot_runs_[static_cast<size_t>(run_base_[i]) % slot_runs_.size()];
         const bool hi = i == highlight_ && open_;
         switch (it.kind) {
         case PopupItemKind::Separator:
@@ -1464,14 +1598,11 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
         case PopupItemKind::Radio:
         case PopupItemKind::Sub: {
             const bool sub_row = it.kind == PopupItemKind::Sub && i == sub_shown_ && sub_s_.x > 0.05f;
-            if (!prepare && (hi || sub_row)) {
-                const lg::Color hc = look_.soft_highlight
-                                            ? (dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.12f} : lg::Color{0.0f, 0.0f, 0.0f, 0.08f})
-                                            : WithAlpha(ink, 0.10f);
-                painter.FillRoundedRect(r, kItemR, WithAlpha(hc, alpha));
-            }
-            const bool selected = Selected(s.item);
-            run.Set(it.label, 15.0f, selected ? 600 : 500);
+            const bool selected = Selected(slot.item);
+            const bool option = it.kind == PopupItemKind::Option;
+            const bool marked = option && selected && !it.disabled;
+            if (!prepare) PaintMenuRow(painter, page, r, marked, hi || sub_row, hi && by_key_, alpha, look_.soft_highlight);
+            run.Set(it.label, it.kind == PopupItemKind::Option ? look_.font : 15.0f, selected ? 600 : 500);
             lg::Color tc = ink;
             if (it.destructive) tc = dark ? Hex(0xF87171) : Hex(0xDC2626);
             tc.a *= alpha;
@@ -1481,8 +1612,16 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
                 x += kIcon + kItemGap;
             }
             const lg::Point at{x, r.y + (r.h - run.Size().h) * 0.5f};
-            text(run, at, tc, back);
             const float ix = r.Right() - kItemPadX - kIcon, iy = r.y + (r.h - kIcon) * 0.5f;
+            const float available = std::max(0.0f, (marked ? ix - 4.0f : r.Right() - kItemPadX) - x);
+            if (option && run.Size().w > available) {
+                const auto role = look_.font < 14.0f ? (marked ? rt::TextRole::CaptionStrong : rt::TextRole::Caption)
+                                                     : (marked ? rt::TextRole::BodyStrong : rt::TextRole::Body);
+                if (!prepare && available > 1.0f) painter.DrawText(it.label, {x, r.y, available, r.h}, role, tc);
+            } else {
+                text(run, at, tc, back);
+            }
+            if (marked && ix >= x) icon(Icon::KitCheck, {ix, iy, kIcon, kIcon}, WithAlpha(page.ring, alpha));
             if (it.kind == PopupItemKind::Check && it.checked && !prepare) {
                 // M5 12.5l4.5 4.5L19 7.5，描边 2.4
                 const float s = kIcon / 24.0f;
@@ -1507,7 +1646,7 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
             }
             if (!it.shortcut.empty()) {
                 // ml-auto pl-6 text-[13px] font-normal tracking-wide opacity-50
-                TextRun& sr = side_runs_[static_cast<size_t>(i)];
+                TextRun& sr = side_runs_[static_cast<size_t>(i) % side_runs_.size()];
                 sr.Set(it.shortcut, type::kCaption, type::kRegular);
                 const lg::Color sc = WithAlpha(tc, 0.5f);
                 const lg::Point sat{r.Right() - kItemPadX - sr.Size().w, r.y + (r.h - sr.Size().h) * 0.5f};
@@ -1524,9 +1663,9 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
         }
         case PopupItemKind::Text: {
             const lg::Color tc = WithAlpha(ink, 0.7f * alpha);
-            for (size_t l = 0; l < s.lines.size(); ++l) {
-                TextRun& lr = slot_runs_[static_cast<size_t>(run_base_[static_cast<size_t>(i)]) + l];
-                lr.Set(s.lines[l], type::kBody, type::kRegular);
+            for (size_t l = 0; l < slot.lines.size(); ++l) {
+                TextRun& lr = slot_runs_[(static_cast<size_t>(run_base_[i]) + l) % slot_runs_.size()];
+                lr.Set(slot.lines[l], type::kBody, type::kRegular);
                 const lg::Point at{r.x + 4.0f, r.y + kTextLine * static_cast<float>(l) + (kTextLine - lr.Size().h) * 0.5f};
                 text(lr, at, tc, back);
             }
@@ -1561,6 +1700,14 @@ void Popup::PaintPanel(lg::Painter& painter, const lg::Theme& theme, const Frame
             break;
         }
         }
+    }
+    if (look_.max_list > 0.0f) painter.PopClip();
+    if (scroll_max_ > 0.0f && !prepare) {
+        const auto thumb = Thumb(c);
+        const bool held = drag_offset_ >= 0.0f;
+        const float mid = thumb.x + thumb.w * 0.5f;
+        painter.FillRoundedRect({mid - 1, c.y + look_.pad + 4, 2, list_limit_ - 8}, 1, WithAlpha(ink, out_ * 0.08f));
+        painter.FillRoundedRect(thumb, thumb.w * 0.5f, WithAlpha(held ? page.ring : ink, out_ * (held ? 0.88f : 0.34f)));
     }
     if (morphs) {
         painter.PopTransform();
@@ -1817,7 +1964,8 @@ void Popup::PaintSubGlass(lg::Painter& painter, const lg::Theme& theme, const Fr
 
 void Popup::PaintSub(lg::Painter& painter, const lg::Theme& theme, const SubGeo& g, bool prepare) {
     if (sub_shown_ < 0 || g.content <= 0.002f) return;
-    const bool dark = Page(theme).dark;
+    const auto page = Page(theme);
+    const bool dark = page.dark;
     const lg::Color ink = GlassInk(theme);
     const lg::Color back = dark ? lg::Color{0.0f, 0.0f, 0.0f, 1.0f} : lg::Color{1.0f, 1.0f, 1.0f, 1.0f};
     const auto& sub = items_[static_cast<size_t>(slots_[static_cast<size_t>(sub_shown_)].item)].sub;
@@ -1825,7 +1973,7 @@ void Popup::PaintSub(lg::Painter& painter, const lg::Theme& theme, const SubGeo&
     else painter.PushRoundedClip(g.glass, g.radius);
     for (int i = 0; i < static_cast<int>(sub.size()) && i < static_cast<int>(sub_rows_.size()); ++i) {
         const PopupItem& it = sub[static_cast<size_t>(i)];
-        const float alpha = out_ * g.content * (it.disabled ? 0.4f : 1.0f);
+        const float alpha = out_ * g.content * (it.disabled ? 0.46f : 1.0f);
         if (alpha <= 0.002f) continue;
         const lg::Rect& sr = sub_rows_[static_cast<size_t>(i)];
         const lg::Rect r{g.card.x + look_.pad + sr.x, g.card.y + look_.pad + sr.y + (1.0f - g.content) * 6.0f, sr.w, sr.h};
@@ -1842,7 +1990,7 @@ void Popup::PaintSub(lg::Painter& painter, const lg::Theme& theme, const SubGeo&
             else run.Draw(painter, at, tc, back);
             continue;
         }
-        if (!prepare && i == sub_hi_ && open_) painter.FillRoundedRect(r, kItemR, WithAlpha(ink, 0.10f * alpha));
+        if (!prepare && i == sub_hi_ && open_) PaintMenuRow(painter, page, r, false, true, sub_focus_, alpha);
         run.Set(it.label, type::kBody, type::kMedium);
         lg::Color tc = ink;
         if (it.destructive) tc = dark ? Hex(0xF87171) : Hex(0xDC2626);
@@ -1909,6 +2057,7 @@ bool Popup::OnChar(wchar_t ch) {
             }
         } else if (Pickable(i) && starts(items_[static_cast<size_t>(slots_[static_cast<size_t>(i)].item)].label)) {
             highlight_ = i;
+            RevealHighlight();
             if (sub_want_ >= 0 && sub_want_ != i) CloseSub();
             Repaint();
             return true;
@@ -1936,10 +2085,11 @@ void Popup::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const Frame f = Geometry();
     PaintGlasses(painter, theme, f);
     PaintTrigger(painter, theme, f, false);
-    if (FocusVisible()) DrawFocusRing(painter, f.a, f.a.h * 0.5f, 2.0f, true);
+    if (FocusVisible()) DrawFocusRing(painter, f.a, f.a.h * 0.5f, -2.0f);
 }
 
 void Popup::PrepareTop(lg::Painter& painter, const lg::Theme& theme) {
+    if (!CanInteract()) { Close(); return; }
     Layout();
     const Frame f = Geometry();
     PaintTrigger(painter, theme, f, true);
@@ -1949,6 +2099,7 @@ void Popup::PrepareTop(lg::Painter& painter, const lg::Theme& theme) {
 }
 
 void Popup::DrawTop(lg::Painter& painter, const lg::Theme& theme) {
+    if (!CanInteract()) return;
     const Frame f = Geometry();
     PaintGlasses(painter, theme, f);
     const SubGeo g = SubGeometry(f);
@@ -1956,7 +2107,7 @@ void Popup::DrawTop(lg::Painter& painter, const lg::Theme& theme) {
     PaintTrigger(painter, theme, f, false);
     PaintPanel(painter, theme, f, false);
     if (g.on) PaintSub(painter, theme, g, false);
-    if (FocusVisible() && !(!Stretches() && f.blob)) DrawFocusRing(painter, f.a, f.a.h * 0.5f, 2.0f, true);
+    if (FocusVisible() && (Stretches() || !f.blob)) DrawFocusRing(painter, f.a, f.a.h * 0.5f, -2.0f);
 }
 
 }  // namespace lg

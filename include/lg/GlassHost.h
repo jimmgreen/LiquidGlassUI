@@ -13,6 +13,7 @@
 
 namespace lg {
 
+class IconImage;
 namespace engine {
 struct HostState;
 }
@@ -67,6 +68,7 @@ public:
         (void)buttons;
     }
     virtual void TopMouseLeave() {}
+    virtual bool TopWheel(lg::Point, float) { return false; }
     virtual lg::CursorShape TopCursor(lg::Point p) const {
         (void)p;
         return lg::CursorShape::Arrow;
@@ -91,6 +93,8 @@ public:
     // 图片背景（内存中的编码数据，如资源里的 JPG/PNG）；数据由宿主共享持有，设备丢失后据此重新解码。
     // 两种图片源都把长边缩到 4096 像素以内再上 GPU（大照片不占满显存）。
     GlassHost& BackdropImageData(std::shared_ptr<const std::vector<uint8_t>> encoded);
+    // 已解码图片（IconImage::FromMemory）。共享像素，窗口各自上传，适用于长边不超过 4096 的内置图。
+    GlassHost& BackdropBitmap(const IconImage& image);
     // 图片背景解码失败（文件不存在 / 格式不支持）：此时画面回退为 BackdropColor 的颜色。首帧前为 false。
     bool BackdropImageFailed() const noexcept;
     // 图片背景的明暗面纱：叠在图片上的半透明纯色（a = 0 关闭）。浅色界面配暗图时给一层白、深色配亮图时给一层墨，
@@ -137,6 +141,12 @@ public:
     // 顶层：重复 Attach 无效果；Detach 未挂上的层无效果。
     void AttachTop(TopLayer& layer);
     void DetachTop(TopLayer& layer);
+    // 模态内容仍可打开 Select 等子弹层，下层菜单不能越过遮罩接收输入。
+    bool CapturesAbove(const TopLayer& layer, lg::Point p) const {
+        for (auto it = tops_.rbegin(); it != tops_.rend() && *it != &layer; ++it)
+            if (*it == grab_ || (*it)->CapturesTop(p)) return true;
+        return false;
+    }
     // 顶层内容变了：重画整个宿主（顶层可以画在任何子控件之上）。
     void RepaintTop() { Invalidate(); }
 
@@ -149,6 +159,7 @@ protected:
     void OnMouseMove(lg::Point local, uint32_t buttons) override;
     void OnMouseUp(lg::Point local, uint32_t buttons) override;
     void OnMouseLeave() override;
+    bool OnWheelAt(lg::Point window_dip, float delta) override;
     lg::CursorShape CursorAt(lg::Point local) const override;
     bool OnAnimate(float dt_seconds) override;
 

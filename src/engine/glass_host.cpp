@@ -2,6 +2,8 @@
 // 折射路径：宿主背景（锐利/磨砂两张效果图，已在目标像素空间）→ 液态玻璃自定义效果 → DrawImage。
 // 坐标约定参照 D:\pulse：玻璃效果在恒等变换、物理像素下绘制，绘制后恢复调用方变换。
 #include "lg/GlassHost.h"
+#include "lg/Window.h"
+#include "runtime/hosted.h"
 #include "engine/gather_effect.h"
 #include "engine/glass_effect.h"
 #include "engine/host_state.h"
@@ -16,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <vector>
 
 namespace lg {
@@ -34,7 +37,7 @@ D2D1_RECT_F ToPx(const D2D1_MATRIX_3X2_F& m, const lg::Rect& r) noexcept {
 
 // WIC 解码图片为 D2D 位图（预乘 BGRA）：文件路径或内存数据二选一；长边超过 kMaxImageSide 时先高质量缩小。
 constexpr UINT kMaxImageSide = 4096;
-ComPtr<ID2D1Bitmap1> LoadImageBitmap(ID2D1DeviceContext* dc, const std::wstring& path,
+ComPtr<ID2D1Bitmap1> LoadImageBitmap(lg::Painter& painter, const std::wstring& path,
                                      const std::vector<uint8_t>* data) {
     ComPtr<IWICImagingFactory> wic;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -44,7 +47,7 @@ ComPtr<ID2D1Bitmap1> LoadImageBitmap(ID2D1DeviceContext* dc, const std::wstring&
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICStream> stream;
     if (data) {
-        if (data->empty() || FAILED(wic->CreateStream(&stream)) ||
+        if (data->empty() || data->size() > UINT32_MAX || FAILED(wic->CreateStream(&stream)) ||
             FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(data->data()),
                                                 static_cast<DWORD>(data->size()))) ||
             FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr,
@@ -78,11 +81,15 @@ ComPtr<ID2D1Bitmap1> LoadImageBitmap(ID2D1DeviceContext* dc, const std::wstring&
                                      WICBitmapPaletteTypeMedianCut))) {
         return {};
     }
+    // 直接把 WIC 源交给 D2D 可能一直占用原文件。只上传缩放后的像素，离开本函数即释放解码器和文件。
+    UINT w = 0, h = 0;
+    if (FAILED(converter->GetSize(&w, &h)) || !w || !h || std::max(w, h) > kMaxImageSide) return {};
+    const UINT stride = w * 4;
+    const UINT bytes = stride * h;
+    std::unique_ptr<BYTE[]> pixels(new (std::nothrow) BYTE[bytes]);
+    if (!pixels || FAILED(converter->CopyPixels(nullptr, stride, bytes, pixels.get()))) return {};
     ComPtr<ID2D1Bitmap1> bitmap;
-    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-    if (FAILED(dc->CreateBitmapFromWicBitmap(converter.Get(), &props, &bitmap))) return {};
+    bitmap.Attach(painter.CreateBitmapBgra(w, h, pixels.get(), stride));
     return bitmap;
 }
 
@@ -134,6 +141,12 @@ void FillBackdropConstants(lg::engine::ShaderConstants& c, const lg::ShaderParam
 
 } // namespace
 
+void HostState::ResetImage() {
+    bitmap_source = {};
+    image.Reset();
+    image_failed = image_ready = false;
+}
+
 void HostState::ResetDevice() {
     shader.Reset();
     place.Reset();
@@ -142,8 +155,7 @@ void HostState::ResetDevice() {
     veil_flood.Reset();
     veil_comp.Reset();
     image.Reset();
-    image_loaded.clear();
-    image_failed = false;
+    image_failed = image_ready = false;
     shader_failed = false;
     sharp.Reset();
     frost.Reset();
@@ -178,8 +190,6 @@ void HostState::BeginFrame(ID2D1DeviceContext2* context, void* identity) {
     dc = context;
     cursor = 0;
     frame_ready = false;
-    sharp.Reset();
-    frost.Reset();
 }
 
 HostState::Slot* HostState::AcquireSlot() {
@@ -960,6 +970,11 @@ void GlassHost::OnMouseUp(lg::Point local, uint32_t buttons) {
     else lg::StackPanel::OnMouseUp(local, buttons);
 }
 
+bool GlassHost::OnWheelAt(lg::Point p, float delta) {
+    if (TopLayer* t = grab_ ? grab_ : TopAt(p)) return t->TopWheel(p, delta);
+    return lg::StackPanel::OnWheelAt(p, delta);
+}
+
 void GlassHost::OnMouseLeave() {
     lg::StackPanel::OnMouseLeave();
     const std::vector<TopLayer*> tops = tops_;
@@ -993,11 +1008,7 @@ GlassHost& GlassHost::BackdropImage(std::wstring_view path) {
     kind_ = BackdropKind::Image;
     image_path_ = std::wstring(path);
     image_data_.reset();
-    if (state_) {
-        state_->image.Reset();
-        state_->image_loaded.clear();
-        state_->image_failed = false;
-    }
+    state_->ResetImage();
     Invalidate();
     return *this;
 }
@@ -1007,8 +1018,15 @@ bool PaintShader(lg::Painter& painter, const lg::Rect& r, const lg::ShaderParams
     ID2D1DeviceContext2* dc = painter.DeviceContext();
     if (!dc || r.w <= 0.0f || r.h <= 0.0f) return false;
     // 每个线程一份：绘制只发生在 UI 线程；设备换了（设备丢失 / 换显卡）就重建。
-    static thread_local ComPtr<ID2D1Effect> effect;
-    static thread_local void* owner = nullptr;
+    struct ShaderCache { ComPtr<ID2D1Effect> effect; void* owner = nullptr; };
+    auto& [effect, owner] = []() -> ShaderCache& {
+        if (App::Hosted()) {
+            static rt::detail::UiCache<ShaderCache> storage;
+            return storage.Get();
+        }
+        static thread_local ShaderCache local;
+        return local;
+    }();
     if (!effect || owner != painter.DeviceIdentity()) {
         effect.Reset();
         if (ID2D1Effect* raw = lg::engine::CreateShaderEffect(dc)) effect.Attach(raw);
@@ -1035,17 +1053,28 @@ GlassHost& GlassHost::BackdropImageData(std::shared_ptr<const std::vector<uint8_
     kind_ = BackdropKind::Image;
     image_path_.clear();
     image_data_ = std::move(encoded);
-    if (state_) {
-        state_->image.Reset();
-        state_->image_loaded.clear();
-        state_->image_failed = false;
-    }
+    state_->ResetImage();
+    Invalidate();
+    return *this;
+}
+
+GlassHost& GlassHost::BackdropBitmap(const IconImage& image) {
+    kind_ = BackdropKind::Image;
+    image_path_.clear();
+    image_data_.reset();
+    state_->ResetImage();
+    const auto size = image.PixelSize();
+    if (image.Empty() || std::max(size.w, size.h) > engine::kMaxImageSide)
+        state_->image_failed = true;
+    else
+        state_->bitmap_source = image;
     Invalidate();
     return *this;
 }
 
 GlassHost& GlassHost::BackdropVeil(lg::Color veil) {
     veil_ = veil;
+    state_->image_ready = false;
     Invalidate();
     return *this;
 }
@@ -1336,16 +1365,28 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const float right = std::ceil(a.Right() * m._11 + m._31);
     const float bottom = std::ceil(a.Bottom() * m._22 + m._32);
     const float w = right - left, h = bottom - top;
+    const float frost_sd = std::max(0.5f, material_.frost_sigma * m._11 * 0.5f);
+    // SetInput 默认会使 D2D 的缓存失效。只重绘子控件时保持整条图片效果链不变。
+    const bool reuse_image = kind_ == BackdropKind::Image && st.image_ready &&
+        st.host_px.left == left && st.host_px.top == top && st.host_px.right == right &&
+        st.host_px.bottom == bottom && st.frost_sd_px == frost_sd && st.scale == m._11;
+    if (!reuse_image) {
+        st.sharp.Reset();
+        st.frost.Reset();
+        st.image_ready = false;
+    }
     st.host_px = D2D1::RectF(left, top, right, bottom);
     st.scale = m._11;
 
     BackdropKind kind = kind_;
     // 背景源 → 目标像素空间
     if (kind == BackdropKind::Image) {
-        if (!st.image && !st.image_failed && (image_data_ || !image_path_.empty())) {
-            st.image = LoadImageBitmap(dc, image_path_, image_data_.get());
+        if (!st.image && !st.image_failed) {
+            if (!st.bitmap_source.Empty())
+                st.image.Attach(st.bitmap_source.CreateBackdropBitmap(painter));
+            else if (image_data_ || !image_path_.empty())
+                st.image = LoadImageBitmap(painter, image_path_, image_data_.get());
             st.image_failed = !st.image;
-            st.image_loaded = image_data_ ? std::wstring(L"<memory>") : image_path_;
         }
         if (!st.image) kind = BackdropKind::Color;
     }
@@ -1371,7 +1412,7 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
                            D2D1::Matrix3x2F::Translation(left, top));
         Cache(st.place.Get());
         st.place->GetOutput(&st.sharp);
-    } else if (kind == BackdropKind::Image) {
+    } else if (kind == BackdropKind::Image && !reuse_image) {
         const D2D1_SIZE_U is = st.image->GetPixelSize();
         const float sc = std::max(w / std::max(1u, is.width), h / std::max(1u, is.height));
         const float ox = left + (w - is.width * sc) * 0.5f;
@@ -1399,7 +1440,8 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
                 st.veil_comp->GetOutput(&st.sharp);
             }
         }
-    } else {
+        st.image_ready = veil_.a <= 0.001f || (st.veil_flood && st.veil_comp);
+    } else if (kind == BackdropKind::Color) {
         if (!st.flood) dc->CreateEffect(CLSID_D2D1Flood, &st.flood);
         if (st.flood) {
             st.flood->SetValue(D2D1_FLOOD_PROP_COLOR,
@@ -1409,11 +1451,11 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
     }
 
     // 磨砂：对锐利背景做高斯模糊（D2D 只计算玻璃实际请求的区域）。
-    if (st.sharp) {
+    if (st.sharp && !reuse_image) {
         if (!st.blur) dc->CreateEffect(CLSID_D2D1GaussianBlur, &st.blur);
         if (st.blur) {
             st.blur->SetInput(0, st.sharp.Get());
-            st.frost_sd_px = std::max(0.5f, material_.frost_sigma * m._11 * 0.5f);
+            st.frost_sd_px = frost_sd;
             st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, st.frost_sd_px);
             st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
             st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
@@ -1422,6 +1464,8 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
             st.blur->GetOutput(&st.frost);
         }
     }
+
+    if (!st.sharp || !st.frost) st.image_ready = false;
 
     // 画背景本身
     if (kind == BackdropKind::Color || !st.sharp) {

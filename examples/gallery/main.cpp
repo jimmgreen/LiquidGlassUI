@@ -630,12 +630,7 @@ lg::ShaderParams Backdrop(int which, bool dark = false) {
     using namespace lg;
     ShaderParams p;
     switch (which) {
-    case 1:   // 网格渐变：大色斑
-        p.kind = ShaderKind::MeshGradient;
-        p.palette = ShaderPalette::Ember();
-        p.shape.distortion = 0.9f;
-        p.shape.swirl = 0.35f;
-        break;
+    case 1: return lg::WorkspaceBackdrop(dark);
     case 2:   // 点阵：高频细节，折射最明显
         p.kind = ShaderKind::DotGrid;
         p.palette = ShaderPalette::Aurora();
@@ -781,7 +776,7 @@ void GalleryToast(std::wstring_view text) {
 
 struct GalleryState {
     lg::GlassHost* host = nullptr;
-    int backdrop = 0;   // 0 Stage 1 Metal 2 Mesh 3 Dots 4 Rays 5 Saplings
+    int backdrop = 2;   // 0 Stage 1 Metal 2 Mesh 3 Dots 4 Rays 5 Saplings
     lg::Scheme scheme = lg::Scheme::Light;
     std::vector<std::function<void()>> scheme_hooks;   // 切换明暗后要重配颜色的演示
 };
@@ -2622,7 +2617,17 @@ void PageWindowFrame(lg::Window&, lg::Column& page) {
     row.Add<lg::Button>(L"Minimize").OnClick([] { if (g_frame) g_frame->Minimize(); });
 }
 
+#include "workspace_page.h"
+#include "editor_page.h"
+#include "grid_page.h"
+#include "surface_page.h"
+
 const PageSpec kPages[] = {
+    {L"设计工作台", L"workspace", L"表单与设置", L"切换图纸、输出选项和历史记录，保留正在编辑的内容。", PageWorkspace},
+    {nullptr, L"editors", L"输入与选择", L"从历史记录中选择图层，输入精确尺寸，或一次添加多条命令。", PageEditors},
+    {nullptr, L"data-grid", L"数据表格", L"在同一张表里校对图名、选择图幅并查看出图进度。", PageDataGrid},
+    {nullptr, L"collections", L"分组与目录", L"按用途整理命令，按目录浏览图纸。", PageCollections},
+    {nullptr, L"surfaces", L"抽屉与对话框", L"通过侧栏调整选项，在对话框中确认操作，跟踪任务进度。", PageSurfaces},
     {L"Actions", L"button", L"Button", L"A pill of liquid glass: clear or tinted, four sizes, optional icon.", PageButton},
     {nullptr, L"action-button", L"Action Button", L"Runs an async action in place: pending, success or error.", PageActionButton},
     {nullptr, L"button-group", L"Button Group", L"Several actions sharing one piece of glass.", PageButtonGroup},
@@ -2709,24 +2714,28 @@ void Build(lg::Window& w, const std::wstring& image, bool motion, int optics, st
     auto& bar = main.Add<TopBar>();
     bar.Spacing(12.0f).AlignCross(CrossAlign::Center).Padding(32.0f, 14.0f);
     bar.Add<PageText>(L"Components", 14.0f, 500, PageText::Tone::Muted);
-    bar.Add<Spacer>().Grow(1.0f);
+    // 缩窄窗口时按整组换行，明暗切换始终可见。
+    auto& modes = bar.Add<Column>();
+    modes.AlignCross(CrossAlign::End).Grow();
+    auto& choices = modes.Add<lg::WrapPanel>();
+    choices.Gap(12.0f, 6.0f);
     if (image.empty()) {
-        bar.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Stage", L"Metal", L"Mesh", L"Dots", L"Rays", L"Saplings"}, st.backdrop)
+        choices.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Stage", L"Metal", L"Mesh", L"Dots", L"Rays", L"Saplings"}, st.backdrop)
             .SizeClass(lg::GlassSize::Small)
             .OnSelect([](int i) {
                 st.backdrop = i;
                 ApplyBackdrop(st);
             });
     }
-    bar.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Kit", L"Pulse", L"Studio"}, optics)
+    choices.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Kit", L"Pulse", L"Studio"}, optics)
         .SizeClass(lg::GlassSize::Small)
         .OnSelect([&host](int i) { host.Material(OpticsMaterial(i)); });
-    bar.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Light", L"Dark"}, st.scheme == lg::Scheme::Dark ? 1 : 0)
+    choices.Add<lg::Tabs>(std::initializer_list<std::wstring_view>{L"Light", L"Dark"}, st.scheme == lg::Scheme::Dark ? 1 : 0)
         .SizeClass(lg::GlassSize::Small)
-        .OnSelect([](int i) {
+        .OnSelect([use_presets = image.empty()](int i) {
             st.scheme = i == 1 ? lg::Scheme::Dark : lg::Scheme::Light;
             st.host->Scheme(st.scheme);
-            if (st.backdrop == 0 || st.backdrop == 5) ApplyBackdrop(st);
+            if (use_presets && (st.backdrop == 0 || st.backdrop == 2 || st.backdrop == 5)) ApplyBackdrop(st);
             for (auto& f : st.scheme_hooks) f();
         });
 

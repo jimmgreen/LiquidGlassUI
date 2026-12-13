@@ -91,6 +91,8 @@ protected:
         float pad = 6.0f;            // p-1.5
         bool list = true;            // true：行列表（h-10）；false：自由内容（Popover，gap-3）
         float max_list = 0.0f;       // 列表最高（Select max-h-72 = 288）；0 = 不限
+        float row_height = 40.0f;
+        bool panel_only = false;     // ComboBox 的触发器由可编辑的 Input 绘制、命中。
         float side_offset = 12.0f;   // Stretch：面板与触发器的间距
         PopupSide side = PopupSide::Bottom;   // Stretch / Grow
         PopupAlign align = PopupAlign::Auto;  // Auto：按 align_start
@@ -114,6 +116,9 @@ protected:
 
     // 选中一项（指针或键盘）。默认：运行 on_select 并关闭。
     virtual void Picked(int index, bool by_key);
+    virtual void FocusPanelOwner() { Focus(); }
+    // 尚未选值或正在输入时，长列表可跳过整表查找。
+    virtual bool MayHaveSelection() const { return true; }
     // 选项是否为当前值（Option 加粗）。
     virtual bool Selected(int index) const {
         (void)index;
@@ -130,12 +135,14 @@ protected:
     void OnMouseMove(lg::Point local, uint32_t buttons) override;
     bool TickMotion(float dt) override;
     bool OnKey(uint32_t vk) override;
+    bool HandlesEscape() const noexcept override { return IsOpen(); }
     bool OnChar(wchar_t ch) override;
     bool Focusable() const noexcept override { return true; }
     lg::CursorShape CursorAt(lg::Point) const override { return lg::CursorShape::Hand; }
     // 派生类（ContextMenu）用：面板是否在顶层（打开或开关动画中）、不经按下直接打开。
     bool InTop() const noexcept { return attached_; }
     void OpenNow(bool by_key) { SetOpen(true, by_key); }
+    int Highlighted() const noexcept { return highlight_; }
 
 private:
     // ---- TopLayer ----
@@ -146,6 +153,7 @@ private:
     void TopMouseMove(lg::Point p, uint32_t buttons) override;
     void TopMouseUp(lg::Point p, uint32_t buttons) override;
     void TopMouseLeave() override;
+    bool TopWheel(lg::Point p, float delta) override;
     lg::CursorShape TopCursor(lg::Point p) const override;
     void TopDetached() override { host_ = nullptr; }
 
@@ -237,6 +245,11 @@ private:
     void Detach();
     void Repaint();
     int FirstPickable(int from, int step) const;
+    int FirstVisible() const;
+    int VisibleCount() const;
+    void RevealHighlight();
+    lg::Rect Thumb(const lg::Rect& c) const;
+    void DragThumb(const lg::Rect& c, float y);
     float ItemIn(int slot) const;
 
     UnderFn under_;
@@ -247,11 +260,13 @@ private:
     std::vector<float> char_x_;
     std::wstring char_text_;
     std::vector<Slot> slots_;
-    std::vector<TextRun> slot_runs_;   // 每格一段（Text 每行一段，按 run_base_ 索引）
+    std::vector<TextRun> slot_runs_;   // 等高长列表只保存视口内的文字，混排内容按 run_base_ 索引
     std::vector<int> run_base_;
     std::vector<TextRun> side_runs_;   // 每格右侧的快捷键
     bool laid_ = false;
     float panel_w_ = 0.0f, panel_h_ = 0.0f;
+    float scroll_ = 0.0f, scroll_max_ = 0.0f, list_limit_ = 0.0f;
+    float drag_offset_ = -1.0f;
     float content_width_ = -1.0f;
     uint32_t layout_font_generation_ = 0;
     std::vector<GlassOverlay> under_buf_;
@@ -260,6 +275,7 @@ private:
     bool attached_ = false;
     bool open_ = false, was_open_ = false, by_key_ = false;
     int highlight_ = -1, press_slot_ = -1;
+    int selected_hint_ = -1;   // 上次打开时的选中项，选项变更时失效
     bool press_trigger_ = false;
 
     // 弹簧（glass-popup.tsx createMorph）

@@ -94,6 +94,13 @@ public:
     void Reveal(bool on);
     // 数字：液滴变成 ▲ / ▼ 步进器。
     Input& Number(double min, double max, double step = 1.0, int decimals = 0);
+    // 关闭纠正时保留无效原文，提交失败不改 Value，也不触发 OnSubmit。
+    Input& AutoCorrect(bool on) { auto_correct_ = on; return *this; }
+    Input& CommitOnBlur(bool on) { commit_on_blur_ = on; return *this; }
+    Input& ShowStepper(bool on);
+    // 只读检查当前草稿，拒绝非十进制、越界及超出小数位数的输入。
+    bool TryValue(double& value) const;
+    bool Commit();
     double Value() const noexcept { return value_; }
     Input& Value(double v);
     void Step(int dir);
@@ -140,8 +147,8 @@ private:
 
     enum class Action : uint8_t { Clear, Reveal, Step };
     static Metrics MetricsOf(InputSize size) noexcept;
-    bool HasDrop() const noexcept { return action_ != Action::Clear || clearable_; }
-    void Commit();
+    bool HasDrop() const noexcept { return action_ == Action::Step ? show_stepper_ : action_ != Action::Clear || clearable_; }
+    bool ParseNumber(double& value) const;
     void ShowValue();
     int HalfAt(lg::Point local) const noexcept;   // Number：+1 上半 / −1 下半
     float Band() const noexcept { return !label_text_.empty() || validator_ ? 64.0f : 0.0f; }
@@ -168,6 +175,7 @@ private:
     float flip_ = 0.0f;          // 眼睛翻面（1 → 0，0.28 s）
     double min_ = 0.0, max_ = 100.0, step_ = 1.0, value_ = 0.0;
     int decimals_ = 0;
+    bool auto_correct_ = true, commit_on_blur_ = true, show_stepper_ = true;
     int half_down_ = 0;          // Number：按住的半边
     float nudge_ = 0.0f;         // 按下的箭头外顶（1 → 0）
     std::function<void(double)> on_value_;

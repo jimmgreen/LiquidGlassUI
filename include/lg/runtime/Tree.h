@@ -95,6 +95,11 @@ public:
     // 焦点遍历顺序（可见、可用、Focusable，深度优先）。
     std::vector<Control*> FocusOrder() const;
 
+    // 模态子树可脱离祖先布局显示。上方弹出的列表等仍由所属顶层处理。
+    bool PushModal(Control& root, std::function<Control*(Point)> top_hit = {});
+    void PopModal(Control& root);
+    Control* ModalRoot() const noexcept;
+
     // ---- Host ----
     void HostInvalidate(const Rect& dirty) override;
     void HostAnimate(Control* control) override;
@@ -110,14 +115,26 @@ protected:
     virtual bool TreeShortcut(uint32_t vk) { (void)vk; return false; }
 
 private:
+    // 外部宿主没有可嵌套的消息泵。借用当前焦点的选区，让同一棵树上的菜单接收输入。
+    friend class TextBox;
+    void ShowEditMenu(std::span<const PopupMenuItem> items, Point point, std::function<void(int)> pick);
+    void DismissEditMenu();
+    std::unique_ptr<Control> edit_menu_;
+
     static Control* HitTree(Control* control, Point p);
     static bool Within(const Control* node, const Control* subtree) noexcept;
-    static bool ChainUsable(const Control* control) noexcept;
     void SetHovered(Control* hit, Point p);
     bool BubbleWheel(Point p, float delta, bool horizontal);
     Control* FileTargetAt(Point p, const std::vector<std::wstring>& paths, std::vector<std::wstring>* filtered) const;
     void SetDragTarget(Control* target);
     void RefreshHover();
+    Control* InputParent(Control* node) const noexcept;
+    struct ModalScope {
+        Control* root;
+        Control* restore;
+        std::function<Control*(Point)> top_hit;
+    };
+    std::vector<ModalScope> modals_;
 
     std::unique_ptr<Control> root_;
     bool root_borrowed_ = false;

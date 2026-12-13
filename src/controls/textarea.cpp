@@ -223,7 +223,7 @@ void Textarea::PaintGlass(lg::Painter& painter, const lg::Theme& theme, const lg
     g.rest_height = kLensRest;
     g.dark = dark;
     g.surface = PageOf(*this, theme).stage;
-    g.alpha = Enabled() ? 1.0f : 0.4f;
+    g.alpha = CanInteract() ? 1.0f : 0.4f;
     {
         kit::LayerLook look;
         look.tint = mat.tinted ? mat.tint : kTint;
@@ -272,7 +272,7 @@ void Textarea::PaintExtras(lg::Painter& painter, const lg::Theme& theme, bool pr
     const bool dark = page.dark;
     const lg::Rect b = Box();
     lg::Color ink = dark ? lg::Color{1.0f, 1.0f, 1.0f, 1.0f} : neutral::k900;
-    if (!Enabled()) ink.a *= 0.4f;
+    if (!CanInteract()) ink.a *= 0.68f;
     const lg::Color back = page.stage;
 
     // 占位符（第一行）
@@ -296,7 +296,7 @@ void Textarea::PaintExtras(lg::Painter& painter, const lg::Theme& theme, bool pr
         count_run_.Set(std::to_wstring(Text().size()) + L"/" + std::to_wstring(limit_), type::kCaption, type::kMedium);
         const bool full = Text().size() >= limit_;
         lg::Color c = full ? lg::Color{0.898f, 0.282f, 0.302f, 1.0f} : neutral::k500;
-        if (!Enabled()) c.a *= 0.4f;
+        if (!CanInteract()) c.a *= 0.4f;
         const lg::Point o{b.Right() - kPadX - count_run_.Size().w, b.Bottom() - 6.0f - count_run_.Size().h};
         if (prepare) count_run_.Prepare(painter, o, c, back);
         else count_run_.Draw(painter, o, c, back);
@@ -318,6 +318,7 @@ void Textarea::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const bool dark = PageOf(*this, theme).dark;
     const lg::Rect b = Box();
     PaintGlass(painter, theme, b, dark);
+    if (FocusVisible()) DrawFocusRing(painter, b, std::min(kRadius, b.h * 0.5f), -2.0f);
     // 文字只在内边距里（上下各留 kPadY，底部再让出计数行）。
     const float top = b.y + kPadY - 2.0f, bottom = b.Bottom() - kPadY - Footer() + 2.0f;
     painter.PushClip({b.x + kPadX - 2.0f, top, std::max(1.0f, b.w - kPadX * 2.0f + 4.0f), std::max(1.0f, bottom - top)});

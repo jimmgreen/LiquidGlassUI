@@ -8,9 +8,10 @@
 
 namespace lg {
 
-// 注册字体文件：同时交给 LUMEN（App::AddFont，Label/RichLabel 可用）与玻璃覆盖层（透镜下的文字）。
+// 注册字体文件或内存资源，供普通文字和玻璃覆盖层共用。函数返回后可释放原始数据。
 // 返回族名，失败返回空。须在 UI 线程调用，最好在创建窗口前。
 std::wstring AddFont(std::wstring_view path);
+std::wstring AddFont(std::span<const std::byte> bytes);
 
 // 覆盖层文字（Tabs/徽章/按钮组标签等透镜下的文字）的字体族。默认 "Geist"；
 // 该族未注册且系统未安装时回退 "Segoe UI Variable Text"。

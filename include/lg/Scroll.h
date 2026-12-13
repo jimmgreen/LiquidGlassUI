@@ -26,6 +26,7 @@ public:
     Scroll& ThumbInset(float inset);
 
 protected:
+    rt::ScrollThumb BarThumb(bool vertical, float expand) const noexcept override;
     void DrawOverlay(lg::Painter& painter, const lg::Theme& theme) override;
     bool CapturesOverlay(lg::Point p) const override;
     void OnMouseEnter() override;

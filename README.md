@@ -13,6 +13,8 @@ build.bat
 build\lg_optics_test.exe   rem 光学核心断言，ALL PASS
 build\lg_property_test.exe rem 性质测试：修过的 bug 与隐含不变式（随机输入），PROPERTY ALL PASS；证明 / 反例见 docs/invariants.md
 build\lg_runtime_test.exe  rem 底层断言（WARP 离屏：控件树、文字、文本框、UIA、应用壳），RUNTIME ALL PASS
+build\lg_hosted_test.exe   rem 外部消息循环、子窗、投递、停钟、UIA 引用、DLL 加载与卸载三轮
+build\lg_controls_test.exe rem 控件交互、焦点、键盘、布局与内存资源
 build\lg_gallery.exe       rem 示例（可加 --image 背景.jpg / --motion）
 ```
 
@@ -24,6 +26,14 @@ build\lg_gallery.exe       rem 示例（可加 --image 背景.jpg / --motion）
 add_subdirectory(../LiquidGlassUI ${CMAKE_CURRENT_BINARY_DIR}/LiquidGlassUI)
 target_link_libraries(MyApp PRIVATE liquidglass::liquidglass liquidglass::main)  # main：wWinMain → lg_main(args)
 ```
+
+### 嵌入已有 Win32 宿主
+
+插件只链接 `liquidglass::liquidglass`。宿主完成 DPI 与 OLE 初始化后，在宿主 UI 线程调用 `lg::App::InitHosted()`。同线程重复调用可用。库通过消息窗口接收投递，通过窗口消息和按需定时器呈现，不启动自己的消息循环。宿主模式下 `App::Run`、`App::PumpOnce`、`App::Quit`、同步 `ShowPopup` 和 `HostPopupMenu` 均不接管消息，菜单与对话框使用控件树内的弹层。
+
+`WindowSpec::parent` 指定子窗的父 HWND，`frameTarget` 指定处理标题栏拖动、最小化、最大化和关闭的外壳 HWND。两者须与窗口同线程。外壳在尺寸变化时调整子窗，可将 `WM_NCHITTEST`、`WM_GETMINMAXINFO` 和 `WM_DPICHANGED` 转交子窗。子窗不会把顶层建议矩形套在自身。
+
+卸载前先停止调用方的后台投递，在 `App::HasActiveCallbacks()` 为假时释放窗口对象。等待 `App::CanShutdownHosted()` 确认窗口、UIA 和 OLE 引用均已释放，再由原线程调用 `App::ShutdownHosted()`。未执行的投递与延时回调会取消。返回 false 时保持模块驻留，待回调返回或引用释放后重试。
 
 ## 独立化（已完成，2026-12）
 
@@ -89,8 +99,20 @@ lg::TextRun label; label.Set(L"Week", lg::type::kCaption, lg::type::kMedium);   
 
 ## 组件进度
 
+Gallery 默认打开「设计工作台」，使用随明暗主题切换的 Mesh 背景。可用 `build\lg_gallery.exe --page data-grid --scheme dark` 直接试用。其他示例页键为 `workspace`、`editors`、`collections` 和 `surfaces`。加 `--backdrop 0` 可切回纯色。示例数据只在内存中使用，出图和导出均为模拟操作。
+
 | 组件 | 状态 | 说明 |
 | --- | --- | --- |
+| Form / FormField | ✅ 新增 | `form.Field(L"图名").Required().Help(...)` 可放输入框或其他子控件。Required 标出必填项，业务校验由 Validator 提供。ValidateAll 遍历可见且启用的字段，错误提示优先于帮助文字 |
+| SettingsCard / RadioButton | ✅ 新增 | 设置卡包含玻璃图标、标题、说明和右侧 Actions 操作区。同一 RadioSelection 可跨行互斥，单选项中间可插入编辑器 |
+| TabControl / EmptyState | ✅ 新增 | AddTab 返回内容列，隐藏页保留草稿。切页转移焦点。空状态支持图标、说明和操作按钮 |
+| ImageView | ✅ 新增 | WIC 从内存解码，支持等比适配、铺满裁切、拉伸和圆角。图片保留原色。图标沿用 IconImage。内存字体可用 `lg::AddFont(std::span<const std::byte>)` 注册 |
+| ComboBox / Select | ✅ 新增及扩展 | 可编辑组合框支持历史项、过滤、自定义值与取消。Value 用于静默回填，Text 读取输入草稿。Select 与 ComboBox 均可切换尺寸、限制可见行数、用滚轮及键盘定位 |
+| NumberBox | ✅ 新增 | 沿用 Input 的数字模式。TryValue 严格读取草稿，Commit 返回提交结果。AutoCorrect、CommitOnBlur 和 ShowStepper 分别配置越界修正、失焦提交和步进按钮 |
+| TokenBox | ✅ 新增 | 输入标签自动换行。支持分隔符、回车、退格、点击删除和数量上限。Tokens 回填不发事件。输入法组字期间保留编辑状态 |
+| DataGrid | ✅ 新增 | 固定表头、双向滚动、可见行排版、列宽拖动、显隐和排序。支持文本、可空数字、选项、勾选、按钮、进度和自绘列。用 DataIndex / ViewIndex 转换行号，编辑事件使用原始行号，表头批量勾选只通知一次，行号为 -1 |
+| List / Tree | ✅ 扩展 | List.Groups 支持分组折叠和单击激活，事件传视图行号，组头的 DataIndex 为 -1。Tree.SetItems 按父节点在前的顺序批量装入，UpdateItem 局部更新标题和尾注 |
+| Drawer / ContentDialog / BusyOverlay | ✅ 新增 | 左右侧抽屉与对话框均可嵌入控件。支持初始焦点、Tab 导航、Esc 关闭、焦点恢复和确认前校验。忙碌遮罩阻断底层输入，Progress 取负数表示等待，取 0 到 1 表示进度，调用 Hide 结束 |
 | Button | ✅ 1:1 | 尺寸 32/40/48/64、Geist semibold 13/14/15/18、图标前/后、文字随玻璃明暗；指针下膨胀，按住跟手拉伸；Quiet（静止无玻璃、悬停凝出一滴）+ Selected(色)（常驻实色玻璃，换选时旧滴缩回新滴凝出）用于工具条 |
 | Button Group | ✅ 1:1 | 尺寸 28/32/40；文字/图标+文字/方形图标/Reveal（悬停或键盘焦点展开词，320ms）/文本项/分隔线；嵌套组各自着色或清透（BodyTint/BodyClear，≤5 段融合）；竖排圆角 16/20/24 |
 | Tabs | ✅ 1:1 | Geist semibold 12/13/14；图标 + 文字（Item(text, icon)）；竖排（Vertical，圆角 18/20/24，透镜上下拖动）；选中透镜滑动、放大下方文字与图标、随速度拉伸 |
