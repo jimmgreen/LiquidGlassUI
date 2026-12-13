@@ -42,8 +42,9 @@ public:
             if (it.label.empty()) continue;
             label_w = (std::max)(label_w, MeasureUiText(it.label, TextRole::Body).w);
             if (!it.shortcut.empty()) key_w = (std::max)(key_w, MeasureUiText(it.shortcut, TextRole::Caption).w);
+            if (it.checked) has_check_ = true;
         }
-        panel_w_ = (std::max)(196.0f, std::ceil(16.0f + label_w + (key_w > 0 ? 36.0f + key_w : 0.0f) + 16.0f + kPad * 2));
+        panel_w_ = (std::max)(196.0f, std::ceil(16.0f + label_w + (key_w > 0 ? 36.0f + key_w : 0.0f) + (has_check_ ? 28.0f : 0.0f) + 16.0f + kPad * 2));
         if (room.w > 0) {
             panel_w_ = (std::min)(panel_w_, room.w);
             const auto lines = std::count_if(items_.begin(), items_.end(), [](const auto& it) { return !it.label.empty(); });
@@ -98,7 +99,9 @@ public:
     std::wstring AutomationItemName(int i) const override {
         if (i < 0 || i >= AutomationItemCount()) return {};
         const auto& it = items_[static_cast<size_t>(i)];
-        return it.shortcut.empty() ? it.label : it.label + L"  " + it.shortcut;
+        std::wstring name = it.shortcut.empty() ? it.label : it.label + L"  " + it.shortcut;
+        if (it.checked) name += L"（已选中）";
+        return name;
     }
     int AutomationSelectedIndex() const noexcept override { return hot_; }
     bool AutomationSelectIndex(int i) override {
@@ -233,6 +236,14 @@ public:
                 p.DrawText(it.shortcut, key, TextRole::Caption, A(th.text, it.enabled ? 0.75f : 0.42f), Align::Center);
                 row.w -= key.w + 8;
             }
+            if (it.checked) {
+                // 勾：两笔圆头线（亮场深一点的蓝，暗场原色），不加底框。
+                const float cx = row.Right() - 7.0f, cy = y + row_h_ * 0.5f;
+                const Color c = it.enabled ? (dark ? th.accent : Color{0.10f, 0.42f, 0.95f, 1.0f}) : A(th.text, 0.42f);
+                p.DrawLine({cx - 5.5f, cy + 0.2f}, {cx - 1.8f, cy + 3.8f}, c, 1.8f);
+                p.DrawLine({cx - 1.8f, cy + 3.8f}, {cx + 5.0f, cy - 3.6f}, c, 1.8f);
+                row.w -= 22.0f;
+            }
             p.DrawText(it.label, row, TextRole::Body, ink);
         }
         p.PopTransform();
@@ -241,6 +252,7 @@ public:
     }
 
 private:
+    bool has_check_ = false;
     Rect Panel() const { return {absolute_.x + kShadow, absolute_.y + kShadow, panel_w_, panel_h_}; }
     bool Selectable(int i) const {
         return i >= 0 && i < static_cast<int>(items_.size()) && !items_[static_cast<size_t>(i)].label.empty() &&
@@ -310,7 +322,7 @@ void Tree::ShowEditMenu(std::span<const PopupMenuItem> items, Point point, std::
     HostInvalidate({});
 }
 
-int Window::HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip) {
+int Window::HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip, int tone) {
     if (App::Hosted()) return 0;   // 不能在外部消息泵中另起同步菜单循环
     HWND owner = static_cast<HWND>(hwnd_);
     if (!owner || items.empty() || popup_open_) return 0;
@@ -323,7 +335,14 @@ int Window::HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip
     o.popup = true;
     o.owner = owner;
     auto menu_window = std::make_unique<Window>(o);
-    menu_window->SetTheme(GetTheme());
+    // 页面明暗由控件指定时按它取玻璃主题（动效开关 / 光强沿用窗口）。
+    Theme menu_theme = GetTheme();
+    if (tone == 1 || tone == 2) {
+        const Theme base = menu_theme;
+        menu_theme = MakeGlassTheme(tone == 2, base.glow_intensity, base.light_tone);
+        menu_theme.motion_scale = base.motion_scale;
+    }
+    menu_window->SetTheme(menu_theme);
     auto& menu = menu_window->EmplaceRoot<GlassMenu>(items);
     const Size panel = menu.PanelSize();
     const float s = scale_;
@@ -352,7 +371,7 @@ int Window::HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip
     }
     HWND popup = static_cast<HWND>(menu_window->NativeHandle());
     SetWindowPos(popup, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-    menu.Start(GetTheme());
+    menu.Start(menu_theme);
     menu_window->Show(SW_SHOWNOACTIVATE);
     // 宿主上残留的悬停 / 按下：菜单期间不再收鼠标，先清掉。
     MouseLeave();

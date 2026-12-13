@@ -290,12 +290,12 @@ void Toolbar::OpenOverflow() {
         rt::PopupMenuItem m;
         m.id = i + 1;
         m.label = it.label.empty() ? it.tooltip : it.label;
-        if ((it.kind == Kind::Toggle || it.kind == Kind::Choice) && it.on) m.shortcut = L"\u2713";
+        m.checked = (it.kind == Kind::Toggle || it.kind == Kind::Choice) && it.on;
         menu.push_back(std::move(m));
     }
     while (!menu.empty() && menu.back().label.empty()) menu.pop_back();
     if (menu.empty()) return;
-    const int picked = host_->HostPopupMenu(menu, {absolute_.x + overflow_.box.x, absolute_.y + H() + 6.0f});
+    const int picked = host_->HostPopupMenu(menu, {absolute_.x + overflow_.box.x, absolute_.y + H() + 6.0f}, menu_tone_);
     hot_ = down_ = -1;
     if (pressed_) EndPress();
     Animate();
@@ -422,6 +422,21 @@ bool Toolbar::TickMotion(float dt) {
 }
 
 // ---- 绘制 ----
+int Toolbar::GroupBlobs(const GroupState& s, lg::Rect out[2]) const {
+    // 前头 + 尾巴（相对控件）。绘制与“图标被盖住多少”共用同一组矩形。
+    const float cell = Cell();
+    const float gap = std::fabs(s.head.x - s.tail.x);
+    const float sep = kit::Smooth(0.0f, cell * 3.0f, gap);
+    const float st = std::min(0.3f, std::fabs(s.head.v) * 0.0008f);
+    const float w = std::max(s.width.x, cell);
+    const float cy = H() * 0.5f;
+    out[0] = CenterRect(s.head.x, cy, (w * (1.0f - 0.08f * sep) * (1.0f + st)) * 0.5f,
+                        cell * (1.0f - 0.08f * sep) / std::sqrt(1.0f + st) * 0.5f);
+    const float tw = cell * (1.0f - 0.45f * sep);
+    out[1] = CenterRect(s.tail.x, cy, std::max(tw, w * (1.0f - sep)) * 0.5f, tw * 0.5f);
+    return gap > 0.75f ? 2 : 1;
+}
+
 void Toolbar::Prepare(lg::Painter& painter, const lg::Theme& theme) { Paint(painter, theme, true); }
 void Toolbar::Draw(lg::Painter& painter, const lg::Theme& theme) { Paint(painter, theme, false); }
 
@@ -429,6 +444,7 @@ void Toolbar::Paint(lg::Painter& painter, const lg::Theme& theme, bool prepare) 
     Lay(BarWidth());
     const lg::PageColors p = Page(theme);
     const bool dark = p.dark;
+    menu_tone_ = dark ? 2 : 1;   // 溢出菜单跟页面明暗（玻璃宿主的明暗可能与窗口主题不同）
     const float alpha = Enabled() ? 1.0f : 0.4f;
     const lg::Rect c{absolute_.x, absolute_.y, used_w_ > 0.0f ? used_w_ : BarWidth(), H()};
     const float radius = c.h * 0.5f;
@@ -450,18 +466,24 @@ void Toolbar::Paint(lg::Painter& painter, const lg::Theme& theme, bool prepare) 
         s.placed = true;
     }
     // 每项被实色玻璃盖住的程度 → 字 / 图标变白。
+    // 每项被实色玻璃盖住的程度（按图标中心落在玻璃里多深）→ 字 / 图标变白。
+    auto inside = [&](const lg::Rect& blob, float cx) {
+        const float d = std::fabs(cx - (blob.x + blob.w * 0.5f)) - (blob.w * 0.5f - kIcon * 0.5f);
+        const float tall = kit::Saturate((blob.h - kIcon * 0.6f) / (kIcon * 0.6f));
+        return kit::Saturate(1.0f - d / (kIcon * 0.5f)) * tall;
+    };
     auto cover = [&](int i) {
         const Item& it = items_[static_cast<size_t>(i)];
-        if (it.kind == Kind::Toggle) return kit::Saturate(it.presence.x);
+        if (it.kind == Kind::Toggle) return kit::Smooth(0.35f, 0.8f, it.presence.x);
         if (it.kind != Kind::Choice || it.group < 0 || it.group >= static_cast<int>(groups_.size())) return 0.0f;
         const GroupState& s = groups_[static_cast<size_t>(it.group)];
         if (!s.placed) return 0.0f;
-        const float cx = it.box.x + it.box.w * 0.5f;
-        const float k = std::max(it.box.w * 0.6f, 1.0f);
-        const float gap = std::fabs(s.head.x - s.tail.x);
-        const float tail_k = 1.0f - 0.45f * kit::Smooth(0.0f, cell * 3.0f, gap);
-        return std::max(std::clamp(1.0f - std::fabs(cx - s.head.x) / k, 0.0f, 1.0f),
-                        std::clamp(1.0f - std::fabs(cx - s.tail.x) / (k * tail_k), 0.0f, 1.0f) * tail_k);
+        lg::Rect blobs[2];
+        const int n = GroupBlobs(s, blobs);
+        const float cx = it.label.empty() ? it.box.x + it.box.w * 0.5f : it.box.x + 12.0f + kIcon * 0.5f;
+        float c = 0.0f;
+        for (int k = 0; k < n; ++k) c = std::max(c, inside(blobs[k], cx));
+        return c;
     };
 
     if (prepare) {
@@ -548,16 +570,12 @@ void Toolbar::Paint(lg::Painter& painter, const lg::Theme& theme, bool prepare) 
     for (int gi = 0; gi < static_cast<int>(groups_.size()); ++gi) {
         const GroupState& s = groups_[static_cast<size_t>(gi)];
         if (!s.placed) continue;
+        lg::Rect rel[2];
+        const int count = GroupBlobs(s, rel);
         const float gap = std::fabs(s.head.x - s.tail.x);
-        const float sep = kit::Smooth(0.0f, cell * 3.0f, gap);
-        const float st = std::min(0.3f, std::fabs(s.head.v) * 0.0008f);
-        const float w = std::max(s.width.x, cell);
-        const float cy = c.y + c.h * 0.5f;
-        const lg::Rect head = CenterRect(absolute_.x + s.head.x, cy, (w * (1.0f - 0.08f * sep) * (1.0f + st)) * 0.5f,
-                                         cell * (1.0f - 0.08f * sep) / std::sqrt(1.0f + st) * 0.5f);
-        const float tw = cell * (1.0f - 0.45f * sep);
-        const lg::Rect tail = CenterRect(absolute_.x + s.tail.x, cy, std::max(tw, w * (1.0f - sep)) * 0.5f, tw * 0.5f);
-        const bool two = gap > 0.75f;
+        const lg::Rect head = rel[0].Offset(absolute_.x, absolute_.y);
+        const lg::Rect tail = rel[1].Offset(absolute_.x, absolute_.y);
+        const bool two = count == 2;
         painter.FillRoundedRect(head, head.h * 0.5f, Fade(accent, alpha));
         if (two) painter.FillRoundedRect(tail, tail.h * 0.5f, Fade(accent, alpha));
         const lg::Rect blobs[2] = {head, tail};
@@ -573,7 +591,8 @@ void Toolbar::Paint(lg::Painter& painter, const lg::Theme& theme, bool prepare) 
             if (two) {
                 g.neighbors = &nb;
                 g.neighbor_count = 1;
-                g.smooth_k = cell * 0.62f;
+                // 两滴几乎重合时 smooth-min 半径收到 0：否则并集会鼓成一大块。
+                g.smooth_k = cell * 0.62f * kit::Smooth(0.0f, cell * 0.9f, gap);
             }
             PaintGlass(painter, *this, g);
         }

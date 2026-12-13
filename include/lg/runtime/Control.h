@@ -70,7 +70,10 @@ public:
     virtual void HostImeCaretChanged() {}                            // 焦点控件的 ImeCaret 变了：同步候选窗 / 开关输入法
     virtual uint32_t HostDragText(std::wstring_view text) { (void)text; return 0; }   // OLE 拖出文本，返回 DROPEFFECT_*
     // 弹出菜单（同步）：返回选中项 id，取消返回 0。分隔线 = label 为空。
-    virtual int HostPopupMenu(std::span<const struct PopupMenuItem> items, Point window_dip) { (void)items; (void)window_dip; return 0; }
+    // tone：0 跟随窗口主题；1 亮场、2 暗场（玻璃宿主的页面明暗与窗口主题不一致时由控件指定）。
+    virtual int HostPopupMenu(std::span<const struct PopupMenuItem> items, Point window_dip, int tone = 0) {
+        (void)items; (void)window_dip; (void)tone; return 0;
+    }
 };
 
 struct PopupMenuItem {
@@ -78,6 +81,7 @@ struct PopupMenuItem {
     std::wstring label;      // 空 = 分隔线
     std::wstring shortcut;   // 右对齐提示（如 Ctrl+C）
     bool enabled = true;
+    bool checked = false;    // 右侧画一枚强调色勾（开关 / 单选的当前项），不占快捷键位
 };
 
 // 弱引用挂链（控件销毁时清空观察者）。

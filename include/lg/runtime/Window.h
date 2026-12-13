@@ -160,7 +160,7 @@ public:
     Window* HostWindow() noexcept override { return this; }
     void HostImeCaretChanged() override { SyncImeCaret(); }
     uint32_t HostDragText(std::wstring_view text) override;
-    int HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip) override;
+    int HostPopupMenu(std::span<const PopupMenuItem> items, Point window_dip, int tone = 0) override;
 
     // ---- IME（IMM32）----
     // 焦点控件 ImeInline() 时行内组字（隐藏系统组字窗，拼音交给 OnImeCompose）；否则用系统组字窗。

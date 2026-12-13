@@ -82,6 +82,7 @@ private:
     TextRun run_;
     lg::Rect main_{}, drop_{};
     float natural_ = 0.0f;
+    int menu_tone_ = 0;
     kit::Spring hx_[2]{}, hy_[2]{}, sink_[2]{}, flip_{}, lit_{};
 };
 

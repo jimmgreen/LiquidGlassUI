@@ -102,12 +102,12 @@ void SplitButton::OpenMenu() {
         rt::PopupMenuItem m;
         m.id = items_[static_cast<size_t>(i)].label.empty() ? 0 : i + 1;
         m.label = items_[static_cast<size_t>(i)].label;
-        if (remember_ && i == current_) m.shortcut = L"\u2713";
+        m.checked = remember_ && i == current_;
         menu.push_back(std::move(m));
     }
     menu_open_ = true;
     Animate();
-    const int picked = host_->HostPopupMenu(menu, {absolute_.x + 2.0f, absolute_.y + H() + 6.0f});
+    const int picked = host_->HostPopupMenu(menu, {absolute_.x + 2.0f, absolute_.y + H() + 6.0f}, menu_tone_);
     menu_open_ = false;
     hot_ = down_ = -1;
     if (pressed_) EndPress();
@@ -266,6 +266,7 @@ void SplitButton::Prepare(lg::Painter& painter, const lg::Theme& theme) {
 void SplitButton::Draw(lg::Painter& painter, const lg::Theme& theme) {
     Lay();
     const bool dark = IsDarkTheme(theme);
+    menu_tone_ = dark ? 2 : 1;   // 菜单跟页面明暗
     const float alpha = Enabled() ? 1.0f : 0.4f;
     const lg::Rect r[2] = {HalfRect(0), HalfRect(1)};
     lg::Material m = ResolveMaterial();

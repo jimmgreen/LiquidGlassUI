@@ -86,6 +86,7 @@ private:
     void Activate(int index);
     void OpenOverflow();
     GroupState& Group(int g);
+    int GroupBlobs(const GroupState& s, lg::Rect out[2]) const;
     void Paint(lg::Painter& painter, const lg::Theme& theme, bool prepare);
 
     std::vector<Item> items_;
@@ -100,6 +101,7 @@ private:
     float laid_w_ = -1.0f;
     float natural_ = 0.0f;
     float used_w_ = 0.0f;
+    int menu_tone_ = 0;
 };
 
 }  // namespace lg

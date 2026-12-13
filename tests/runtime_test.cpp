@@ -1240,7 +1240,7 @@ struct MenuTree : rt::Tree {
     std::vector<rt::PopupMenuItem> shown;
     int pick = 0;
     int calls = 0;
-    int HostPopupMenu(std::span<const rt::PopupMenuItem> items, rt::Point) override {
+    int HostPopupMenu(std::span<const rt::PopupMenuItem> items, rt::Point, int) override {
         ++calls;
         shown.assign(items.begin(), items.end());
         for (const auto& it : items) {
