@@ -121,6 +121,7 @@ add_library(liquidglass STATIC
     src/controls/switch.cpp
     src/controls/checkbox.cpp
     src/controls/slider.cpp
+    src/controls/range_slider.cpp
     src/controls/tabs.cpp
     src/controls/popup.cpp
     src/controls/select.cpp
@@ -135,6 +136,7 @@ add_library(liquidglass STATIC
     src/controls/search.cpp
     src/controls/slide_to_confirm.cpp
     src/controls/date_reel.cpp
+    src/controls/calendar.cpp
     src/controls/radio_group.cpp
     src/controls/progress.cpp
     src/controls/tooltip.cpp

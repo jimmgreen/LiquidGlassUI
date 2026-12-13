@@ -340,6 +340,63 @@ static void TestIcons() {
     factory->Release();
 }
 
+static void TestRangeAndCalendar() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({400, 400});
+    // 区间滑块：键盘作用于当前拇指，两颗不能互相穿过；重合时按第一下的方向拉出一颗。
+    auto& range = tree.EmplaceRoot<lg::RangeSlider>(0.0f, 100.0f, 20.0f, 80.0f);
+    float lo = -1.0f, hi = -1.0f;
+    range.OnChange([&](float a, float b) { lo = a; hi = b; });
+    tree.Layout();
+    range.Focus();
+    CHECK(tree.KeyDown(0x27) && lo == 21.0f && hi == 80.0f);
+    CHECK(tree.KeyDown(0x26) && range.ActiveThumb() == 1);
+    CHECK(tree.KeyDown(0x24) && range.High() == 21.0f && range.Low() == 21.0f);
+    range.Values(90.0f, 10.0f);
+    CHECK(range.Low() == 10.0f && range.High() == 90.0f);
+    range.MinGap(5.0f).Values(50.0f, 52.0f);
+    CHECK(range.High() - range.Low() >= 5.0f);
+    range.MinGap(0.0f).Values(50.0f, 50.0f);
+    tree.Layout();
+    const auto rb = range.AbsoluteBounds();
+    const lg::Point mid{rb.x + 66.0f * 0.375f + 0.5f * (rb.w - 132.0f * 0.375f), rb.y + 27.5f + 16.75f};
+    tree.MouseDown(mid, 1, 1);
+    tree.MouseMove({mid.x - 30.0f, mid.y}, 1);
+    tree.MouseUp({mid.x - 30.0f, mid.y}, 0, 1);
+    CHECK(range.Low() < 50.0f && range.High() == 50.0f && range.ActiveThumb() == 0);
+
+    // 月历：公历工具、键盘跨月、区间、范围限制、点击。
+    CHECK(Calendar::DaysInMonth(2024, 2) == 29 && Calendar::DaysInMonth(2026, 2) == 28 && Calendar::DaysInMonth(2100, 2) == 28);
+    CHECK(Calendar::Weekday(2026, 12, 1) == 2 && Calendar::Weekday(2000, 1, 1) == 6);
+    const DateTime back = Calendar::FromDayNumber(Calendar::DayNumber({2026, 3, 1}) - 1);
+    CHECK(back.year == 2026 && back.month == 2 && back.day == 28);
+    auto& cal = tree.EmplaceRoot<lg::Calendar>();
+    DateTime got{};
+    cal.Today({2026, 12, 1}).Select({2026, 12, 31}).OnChange([&](DateTime d) { got = d; });
+    tree.Layout();
+    cal.Focus();
+    CHECK(tree.KeyDown(0x27) && got.year == 2027 && got.month == 1 && got.day == 1 && cal.ShownMonth() == 1);
+    CHECK(tree.KeyDown(0x21) && got.year == 2026 && got.month == 12 && got.day == 1 && cal.ShownMonth() == 12);
+    cal.Mode(CalendarMode::Range);
+    DateTime first{}, last{};
+    cal.OnRangeChange([&](DateTime a, DateTime b) { first = a; last = b; });
+    CHECK(tree.KeyDown(0x0d) && cal.HasSelection() && cal.RangeFirst().day == 1);
+    CHECK(tree.KeyDown(0x28) && tree.KeyDown(0x0d) && first.day == 1 && last.day == 8);
+    cal.Bounds({2026, 12, 5}, {2026, 12, 20});
+    CHECK(tree.KeyDown(0x24) && tree.KeyDown(0x0d) && cal.RangeFirst().day == 5 && first.day == 1);
+    // 2026-12 周一开头：第一格是 11-30，12-10 在第 2 行第 4 列。
+    const auto cb = cal.AbsoluteBounds();
+    const lg::Point ten{cb.x + 12.0f + 3 * 38.0f + 18.0f, cb.y + 12.0f + 40.0f + 26.0f + 38.0f + 18.0f};
+    tree.MouseDown(ten, 1, 1);
+    tree.MouseUp(ten, 0, 1);
+    CHECK(first.day == 5 && last.day == 10 && last.month == 12);
+    const lg::Point late{cb.x + 12.0f + 3 * 38.0f + 18.0f, cb.y + 12.0f + 40.0f + 26.0f + 3 * 38.0f + 18.0f};   // 12-24：超出范围
+    tree.MouseDown(late, 1, 1);
+    tree.MouseUp(late, 0, 1);
+    CHECK(cal.RangeFirst().day == 5 && cal.RangeLast().day == 10);
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     lg::App::Init();
@@ -357,6 +414,8 @@ int main() {
     TestEditors();
     std::puts("Icons");
     TestIcons();
+    std::puts("RangeAndCalendar");
+    TestRangeAndCalendar();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

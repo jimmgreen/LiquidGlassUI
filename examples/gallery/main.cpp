@@ -1294,6 +1294,41 @@ void PageSlider(lg::Window&, lg::Column& page) {
     sizes.Add<lg::Slider>(0.0f, 100.0f, 85.0f).Label(L"Extra large").SizeClass(lg::SliderSize::XLarge).Step(1.0f);
 }
 
+void PageRangeSlider(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // RangeSlider：两颗 Slider 透镜拇指是同一种液体，靠近时融合，重合时合成一颗。
+    auto& basic = Ex(page, L"Basic", L"Two thumbs on one track; the one you hold becomes a lens.").Add<Column>();
+    basic.Spacing(14.0f).MinSize(Size{380.0f, 0.0f});
+    basic.Add<lg::RangeSlider>(0.0f, 100.0f, 24.0f, 72.0f).Label(L"Price").Unit(L" \u20ac");
+    auto& fused = Ex(page, L"Fused", L"Equal values melt into one drop; drag either way to pull one out.").Add<Column>();
+    fused.Spacing(14.0f).MinSize(Size{380.0f, 0.0f});
+    fused.Add<lg::RangeSlider>(0.0f, 100.0f, 50.0f, 50.0f).Label(L"Window");
+    fused.Add<lg::RangeSlider>(16.0f, 28.0f, 19.5f, 22.0f).Step(0.5f).Label(L"Comfort").Unit(L" \u00b0C");
+    auto& sizes = Ex(page, L"Sizes", L"Small, medium, large and extra large.").Add<Column>();
+    sizes.Spacing(14.0f).MinSize(Size{380.0f, 0.0f});
+    sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 10.0f, 40.0f).Label(L"Small").SizeClass(lg::SliderSize::Small);
+    sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 30.0f, 60.0f).Label(L"Medium");
+    sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 45.0f, 80.0f).Label(L"Large").SizeClass(lg::SliderSize::Large);
+    sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 20.0f, 90.0f).Label(L"Extra large").SizeClass(lg::SliderSize::XLarge);
+}
+
+void PageCalendar(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Calendar：选中的日子是一颗强调色液珠，换日子时被拉成液柱再收过去；区间两端相邻时融成胶囊。
+    const DateTime now = DateTime::Now();
+    auto& row = Ex(page, L"Single and range", L"Pick a day, or a first and a last day; the drop flows between them.").Add<Row>();
+    row.Spacing(24.0f).AlignCross(CrossAlign::Start);
+    row.Add<lg::Calendar>().Select(now).OnChange([](DateTime d) {
+        GalleryToast((std::to_wstring(d.year) + L"-" + std::to_wstring(d.month) + L"-" + std::to_wstring(d.day)).c_str());
+    });
+    const long n = lg::Calendar::DayNumber(now);
+    row.Add<lg::Calendar>().SelectRange(lg::Calendar::FromDayNumber(n + 3), lg::Calendar::FromDayNumber(n + 9));
+    auto& more = Ex(page, L"Chinese, limits and sizes", L"Week starts on Sunday on the small one; days outside the bounds fade.").Add<Row>();
+    more.Spacing(24.0f).AlignCross(CrossAlign::Start);
+    more.Add<lg::Calendar>().Chinese(true).Select(now).Bounds(lg::Calendar::FromDayNumber(n - 5), lg::Calendar::FromDayNumber(n + 12));
+    more.Add<lg::Calendar>().SizeClass(lg::GlassSize::Small).FirstDayOfWeek(0).Select(lg::Calendar::FromDayNumber(n + 1));
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -2666,8 +2701,10 @@ const PageSpec kPages[] = {
     {nullptr, L"radio-group", L"Radio Group", L"One choice out of several; the cap slides to it.", PageRadio},
     {nullptr, L"switch", L"Switch", L"On or off; the knob becomes a lens while it moves.", PageSwitch},
     {nullptr, L"slider", L"Slider", L"A value on a track, with a lens for a thumb.", PageSlider},
+    {nullptr, L"range-slider", L"Range Slider", L"A span on a track: two thumbs of the same liquid.", PageRangeSlider},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
+    {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
     {nullptr, L"color-picker", L"Color Picker", L"A tinted bead; the panel flows out of it and back.", PageColorPicker},
     {L"Navigation", L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},
     {nullptr, L"segmented", L"Segmented", L"Options in a track; the choice is a drop of glass.", PageSegmented},
