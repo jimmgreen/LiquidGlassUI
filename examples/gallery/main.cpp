@@ -1294,6 +1294,27 @@ void PageSlider(lg::Window&, lg::Column& page) {
     sizes.Add<lg::Slider>(0.0f, 100.0f, 85.0f).Label(L"Extra large").SizeClass(lg::SliderSize::XLarge).Step(1.0f);
 }
 
+void PageInfoBar(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // InfoBar：页面里常驻的提示——磨砂面板 + 类型色实色玻璃珠，关上后折叠、不占位置。
+    auto& kinds = Ex(page, L"Severities", L"Info, success, warning and error; the bead condenses a moment after the bar opens.").Add<Column>();
+    kinds.Spacing(10.0f).MinSize(Size{620.0f, 0.0f});
+    auto& a = kinds.Add<lg::InfoBar>(L"Sync is on", L"Changes are saved to the cloud as you work.", InfoSeverity::Info);
+    auto& b = kinds.Add<lg::InfoBar>(L"Exported", L"12 sheets were written to Drawings.pdf.", InfoSeverity::Success);
+    b.Action(L"Open", [] { GalleryToast(L"Open Drawings.pdf"); });
+    auto& c = kinds.Add<lg::InfoBar>(L"Fonts replaced",
+                                     L"Two fonts are missing and were replaced with Geist; line breaks may move a little when you print.",
+                                     InfoSeverity::Warning);
+    auto& d = kinds.Add<lg::InfoBar>(L"Upload failed", L"The server did not answer in time.", InfoSeverity::Error);
+    d.Action(L"Retry", [] { GalleryToast(L"Retrying"); });
+    auto& again = Ex(page, L"Open and close", L"A closed bar folds away; bring them all back.").Add<Row>();
+    lg::InfoBar* bars[4] = {&a, &b, &c, &d};
+    again.Add<lg::Button>(L"Show all").OnClick([bars] { for (auto* x : bars) x->Open(true); });
+    auto& compact = Ex(page, L"Compact", L"44 high, without a close button.").Add<Column>();
+    compact.MinSize(Size{620.0f, 0.0f});
+    compact.Add<lg::InfoBar>(L"Read only", L"This file is opened from a shared folder.", InfoSeverity::Info).Compact(true).Closable(false);
+}
+
 void PageRangeSlider(lg::Window&, lg::Column& page) {
     using namespace lg;
     // RangeSlider：两颗 Slider 透镜拇指是同一种液体，靠近时融合，重合时合成一颗。
@@ -1310,6 +1331,21 @@ void PageRangeSlider(lg::Window&, lg::Column& page) {
     sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 30.0f, 60.0f).Label(L"Medium");
     sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 45.0f, 80.0f).Label(L"Large").SizeClass(lg::SliderSize::Large);
     sizes.Add<lg::RangeSlider>(0.0f, 100.0f, 20.0f, 90.0f).Label(L"Extra large").SizeClass(lg::SliderSize::XLarge);
+}
+
+void PageRating(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Rating：水位经过一格时凝出一颗琥珀色实色玻璃珠，相邻满珠融出细颈。
+    auto& basic = Ex(page, L"Basic", L"Hover to preview; press the current value again to clear it.").Add<lg::Rating>(3.0f);
+    basic.OnChange([](float v) { GalleryToast((L"Rated " + std::to_wstring(static_cast<int>(v))).c_str()); });
+    Ex(page, L"Half steps", L"Each drop can be half full.").Add<lg::Rating>(3.5f).AllowHalf(true);
+    Ex(page, L"Read only", L"An average of 3.6: the last drop only partly condenses.").Add<lg::Rating>(3.6f).ReadOnly(true);
+    auto& sizes = Ex(page, L"Sizes", L"Small, medium and large; ten steps on the last one.").Add<Column>();
+    sizes.Spacing(14.0f).AlignCross(CrossAlign::Start);
+    sizes.Add<lg::Rating>(2.0f).SizeClass(lg::GlassSize::Small);
+    sizes.Add<lg::Rating>(4.0f);
+    sizes.Add<lg::Rating>(5.0f).SizeClass(lg::GlassSize::Large);
+    sizes.Add<lg::Rating>(7.0f, 10).SizeClass(lg::GlassSize::Small);
 }
 
 void PageCalendar(lg::Window&, lg::Column& page) {
@@ -2702,6 +2738,7 @@ const PageSpec kPages[] = {
     {nullptr, L"switch", L"Switch", L"On or off; the knob becomes a lens while it moves.", PageSwitch},
     {nullptr, L"slider", L"Slider", L"A value on a track, with a lens for a thumb.", PageSlider},
     {nullptr, L"range-slider", L"Range Slider", L"A span on a track: two thumbs of the same liquid.", PageRangeSlider},
+    {nullptr, L"rating", L"Rating", L"Stars as drops of amber glass that condense as the level rises.", PageRating},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
     {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
@@ -2716,6 +2753,7 @@ const PageSpec kPages[] = {
     {nullptr, L"dialog", L"Dialog", L"The page dims and a glass panel springs up.", PageDialog},
     {nullptr, L"tooltip", L"Tooltip", L"A short label that fades in next to a control.", PageTooltip},
     {L"Feedback", L"toast", L"Toast", L"Notifications that stack and expand into a list.", PageToast},
+    {nullptr, L"info-bar", L"Info Bar", L"A message that stays in the page until it is closed.", PageInfoBar},
     {nullptr, L"progress", L"Progress & Spinner", L"Show that work is happening, with or without a known end.", PageProgress},
     {L"Display", L"badge", L"Badge", L"A small running label stuck to the corner of things.", PageBadge},
     {nullptr, L"card", L"Card", L"A live glass surface over moving content.", PageCard},

@@ -122,6 +122,7 @@ add_library(liquidglass STATIC
     src/controls/checkbox.cpp
     src/controls/slider.cpp
     src/controls/range_slider.cpp
+    src/controls/rating.cpp
     src/controls/tabs.cpp
     src/controls/popup.cpp
     src/controls/select.cpp
@@ -131,6 +132,7 @@ add_library(liquidglass STATIC
     src/controls/action_button.cpp
     src/controls/dialog.cpp
     src/controls/toast.cpp
+    src/controls/info_bar.cpp
     src/controls/accordion.cpp
     src/controls/input.cpp
     src/controls/search.cpp

@@ -397,6 +397,50 @@ static void TestRangeAndCalendar() {
     CHECK(cal.RangeFirst().day == 5 && cal.RangeLast().day == 10);
 }
 
+static void TestInfoAndRating() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 200});
+    // 信息条：Enter 触发操作，点 × 关上并回调；关上后不再可聚焦。
+    auto& bar = tree.EmplaceRoot<lg::InfoBar>(L"Upload failed", L"The server did not answer.", InfoSeverity::Error);
+    int acted = 0, closed = 0;
+    bar.Action(L"Retry", [&] { ++acted; }).OnClose([&] { ++closed; });
+    tree.Layout();
+    bar.Focus();
+    CHECK(tree.KeyDown(0x0d) && acted == 1 && bar.IsOpen());
+    const auto bb = bar.AbsoluteBounds();
+    const lg::Point x{bb.Right() - 24.0f, bb.y + bb.h * 0.5f};
+    tree.MouseDown(x, 1, 1);
+    tree.MouseUp(x, 0, 1);
+    CHECK(!bar.IsOpen() && closed == 1 && acted == 1);
+    bar.Open(true);
+    CHECK(bar.IsOpen() && closed == 1);
+    bar.Focus();
+    CHECK(tree.KeyDown(0x1b) && !bar.IsOpen() && closed == 2);
+    // 评分：键盘、点击、再点清零、半格。
+    auto& rate = tree.EmplaceRoot<lg::Rating>(3.0f);
+    float got = -1.0f;
+    rate.OnChange([&](float v) { got = v; });
+    tree.Layout();
+    rate.Focus();
+    CHECK(tree.KeyDown(0x27) && got == 4.0f && tree.KeyDown(0x23) && rate.Value() == 5.0f && tree.KeyDown(0x24) && rate.Value() == 0.0f);
+    const auto rb = rate.AbsoluteBounds();
+    const lg::Point second{rb.x + 5.0f + 34.0f + 14.0f, rb.y + 19.0f};
+    tree.MouseDown(second, 1, 1);
+    tree.MouseUp(second, 0, 1);
+    CHECK(rate.Value() == 2.0f && got == 2.0f);
+    tree.MouseDown(second, 1, 1);
+    tree.MouseUp(second, 0, 1);
+    CHECK(rate.Value() == 0.0f);
+    rate.AllowHalf(true);
+    const lg::Point half{rb.x + 5.0f + 2 * 34.0f + 5.0f, rb.y + 19.0f};
+    tree.MouseDown(half, 1, 1);
+    tree.MouseUp(half, 0, 1);
+    CHECK(rate.Value() == 2.5f);
+    rate.ReadOnly(true);
+    CHECK(!tree.KeyDown(0x27) || rate.Value() == 2.5f);
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     lg::App::Init();
@@ -416,6 +460,8 @@ int main() {
     TestIcons();
     std::puts("RangeAndCalendar");
     TestRangeAndCalendar();
+    std::puts("InfoAndRating");
+    TestInfoAndRating();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }
