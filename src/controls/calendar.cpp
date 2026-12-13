@@ -500,8 +500,9 @@ void Calendar::DrawDrop(lg::Painter& painter, const lg::Theme& theme, const Drop
         const float sy = std::min(kStretchMax, std::fabs(q.hy.v) * kStretchPerSpeed);
         const float dh = c * (1.0f - 0.1f * sep) * swell;
         const float dt = c * (1.0f - 0.45f * sep) * swell;
-        head = CenterRect(ox + q.hx.x, oy + q.hy.x, dh * (1.0f + sx) / std::sqrt(1.0f + sy) * 0.5f,
-                          dh * (1.0f + sy) / std::sqrt(1.0f + sx) * 0.5f);
+        // 按速度拉长、横向收窄，面积守恒：斜着走（sx≈sy）时不会两向一起胀大。
+        const float area_k = std::sqrt((1.0f + sx) * (1.0f + sy));
+        head = CenterRect(ox + q.hx.x, oy + q.hy.x, dh * (1.0f + sx) / area_k * 0.5f, dh * (1.0f + sy) / area_k * 0.5f);
         tail = CenterRect(ox + q.tx.x, oy + q.ty.x, dt * 0.5f, dt * 0.5f);
         return gap > 0.75f;
     };
@@ -547,7 +548,14 @@ void Calendar::DrawDrop(lg::Painter& painter, const lg::Theme& theme, const Drop
             g.neighbors = nb;
             g.neighbor_count = n;
         }
-        g.smooth_k = n > 0 ? c * kCohesion : kit::CohesionSoftness(c);
+        // 前头和尾巴刚分开时几乎重合：满融合半径会把两颗吹胖成一大团（起步那一下格外显眼），
+        // 所以按两滴的距离渐变——贴着时只留很小的融合，拉开到快一格时才是完整的液颈。
+        const float own_gap = two ? std::hypot(head.x + head.w * 0.5f - tail.x - tail.w * 0.5f,
+                                               head.y + head.h * 0.5f - tail.y - tail.h * 0.5f)
+                                  : c;
+        const float full = c * kCohesion;
+        const float k_own = kit::Lerp(kit::CohesionSoftness(c), full, kit::Smooth(0.0f, c * 0.9f, own_gap));
+        g.smooth_k = n > 0 ? (nearby ? full : k_own) : kit::CohesionSoftness(c);
         if (i == 0) FillLight(g, mine[i], dark);
         PaintGlass(painter, *this, g);
     }

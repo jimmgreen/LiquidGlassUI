@@ -11,6 +11,7 @@ namespace lg {
 namespace {
 constexpr uint32_t kVkEnd = 0x23, kVkHome = 0x24, kVkLeft = 0x25, kVkUp = 0x26, kVkRight = 0x27, kVkDown = 0x28;
 constexpr kit::SpringParam kLevel{13.0f, 0.66f};
+constexpr kit::SpringParam kLevelPreview{20.0f, 0.74f};   // 悬停预览：水位跟手更紧（提交 / 键盘仍走 kLevel）
 constexpr kit::SpringParam kCondense{16.0f, 0.5f};
 constexpr lg::Color kAmber = lg::Color::Hex(0xF5A524);
 
@@ -164,7 +165,8 @@ void Rating::Draw(lg::Painter& painter, const lg::Theme& theme) {
         if (n > 0) {
             g.neighbors = nb;
             g.neighbor_count = n;
-            g.smooth_k = Gap() * 1.3f;
+            // 融合半径要明显大于间距，相邻满珠之间才真的拉出一道细颈（Gap × 1.3 时颈细到看不见）
+            g.smooth_k = Gap() * 2.4f;
         }
         if (i == pressed_at) FillLight(g, r, dark);
         PaintGlass(painter, *this, g);
@@ -259,7 +261,7 @@ bool Rating::TickMotion(float dt) {
         for (int i = 0; i < count_; ++i) beads_[static_cast<size_t>(i)].Snap(std::clamp(target - i, 0.0f, 1.0f));
         return moving;
     }
-    moving = level_.Step(target, kLevel, dt) || moving;
+    moving = level_.Step(target, preview_ >= 0.0f ? kLevelPreview : kLevel, dt) || moving;
     for (int i = 0; i < count_; ++i) {
         moving = beads_[static_cast<size_t>(i)].Step(std::clamp(level_.x - i, 0.0f, 1.0f), kCondense, dt) || moving;
     }

@@ -238,9 +238,14 @@ void RangeSlider::Draw(lg::Painter& painter, const lg::Theme& theme) {
         g.alpha = alpha;
         g.overlays = layers;
         g.overlay_count = n;
-        g.neighbors = &nb;
-        g.neighbor_count = 1;
-        g.smooth_k = k;
+        // 只在两颗近到会融合时才互为邻居：邻居会并进本颗的形状、用本颗的光学去画，
+        // 离得远还带着邻居，按住的透镜就会把另一颗静止药丸也画成清透的（静止那颗失去白色磨砂）。
+        const float edge_gap = dist - (glass[0].w + glass[1].w) * 0.5f;
+        if (edge_gap < k * 1.5f) {
+            g.neighbors = &nb;
+            g.neighbor_count = 1;
+            g.smooth_k = k;
+        }
         if (i == top) FillLight(g, glass[i], dark);
         if (!PaintGlass(painter, *this, g)) painter.FillRoundedRect(glass[i], glass[i].h * 0.5f, tokens::kKnob);
     }
