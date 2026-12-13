@@ -515,6 +515,35 @@ static void TestDatePicker() {
     CHECK(!dp.HasValue() && dp.Text().empty());
 }
 
+static void TestTeachingTip() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({800, 600});
+    // 引导气泡：没目标不开；打开后焦点在气泡上，Enter 主按钮、Esc 关；主按钮没回调就关；LightDismiss 点外面关。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& btn = host.Add<lg::Button>(L"Share");
+    auto& tip = host.Add<lg::TeachingTip>();
+    int next = 0, closed = 0;
+    tip.Title(L"Share").Text(L"Invite people by name.").OnClose([&] { ++closed; });
+    tree.Layout();
+    tip.Open();
+    CHECK(!tip.IsOpen());
+    tip.Target(btn).Action(L"Next", [&] { ++next; }).Step(0, 3);
+    tip.Open();
+    CHECK(tip.IsOpen() && tip.HasFocus());
+    CHECK(tree.KeyDown(0x0d) && next == 1 && tip.IsOpen());
+    CHECK(tree.KeyDown(0x1b) && !tip.IsOpen() && closed == 1);
+    tip.Action(L"Got it");
+    tip.Open();
+    CHECK(tip.IsOpen() && tree.KeyDown(0x0d) && !tip.IsOpen() && closed == 2);
+    tip.LightDismiss(true);
+    tip.Open();
+    CHECK(tip.IsOpen());
+    tree.MouseDown({790.0f, 590.0f}, 1, 1);
+    tree.MouseUp({790.0f, 590.0f}, 0, 1);
+    CHECK(!tip.IsOpen() && closed == 3);
+}
+
 static void TestSplitAndToolbar() {
     using namespace lg;
     rt::Tree tree;
@@ -694,6 +723,8 @@ int main() {
     TestSteps();
     std::puts("DatePicker");
     TestDatePicker();
+    std::puts("TeachingTip");
+    TestTeachingTip();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

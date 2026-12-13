@@ -56,6 +56,7 @@
 #include "Avatar.h"
 #include "Chip.h"
 #include "ColorPicker.h"
+#include "TeachingTip.h"
 #include "Label.h"
 #include "IconView.h"
 #include "Divider.h"

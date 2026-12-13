@@ -156,6 +156,7 @@ add_library(liquidglass STATIC
     src/controls/avatar.cpp
     src/controls/chip.cpp
     src/controls/color_picker.cpp
+    src/controls/teaching_tip.cpp
     src/controls/label.cpp
     src/controls/icon_view.cpp
     src/controls/divider.cpp

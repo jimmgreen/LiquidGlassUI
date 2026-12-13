@@ -1412,6 +1412,58 @@ void PageDatePicker(lg::Window&, lg::Column& page) {
     more.Add<lg::DatePicker>().Chinese(true).Bounds(lg::Calendar::FromDayNumber(n - 5), lg::Calendar::FromDayNumber(n + 20));
 }
 
+void PageTeachingTip(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // TeachingTip：目标边上凝出一颗强调色小珠，磨砂面板从珠子里流出来；下一步时整滴液体流到新目标。
+    auto& f = Ex(page, L"Guided tour", L"Start the tour: Next flows the tip to the following button; Esc or the cross closes it.").Add<Column>();
+    f.Spacing(22.0f).AlignCross(CrossAlign::Center).MinSize(Size{640.0f, 330.0f});
+    auto& start = f.Add<lg::Button>(L"Start tour");
+    start.Tint(Color::Hex(0x2563EB));
+    auto& bar = f.Add<Row>();
+    bar.Spacing(14.0f);
+    lg::Button* targets[3] = {&bar.Add<lg::Button>(L"New file"), &bar.Add<lg::Button>(L"Share"), &bar.Add<lg::Button>(L"Export")};
+    auto& tip = f.Add<lg::TeachingTip>();
+    struct Tour {
+        lg::TeachingTip* tip;
+        lg::Button* targets[3];
+        int step = 0;
+    };
+    auto tour = std::make_shared<Tour>(Tour{&tip, {targets[0], targets[1], targets[2]}});
+    static const wchar_t* titles[] = {L"Start something new", L"Work together", L"Take it with you"};
+    static const wchar_t* texts[] = {
+        L"Create a blank document or pick a template. Everything you make is saved as you go.",
+        L"Invite people by name or send a link. They see your changes the moment you make them.",
+        L"Export to PDF, images or Markdown, with the same layout you see on screen."};
+    static const lg::Icon icons[] = {lg::Icon::KitSparkle, lg::Icon::Users, lg::Icon::Download01};
+    auto show = std::make_shared<std::function<void(int)>>();
+    std::weak_ptr<std::function<void(int)>> weak = show;
+    *show = [tour, weak](int i) {
+        auto self = weak.lock();
+        if (!self) return;
+        tour->step = i;
+        lg::TeachingTip& t = *tour->tip;
+        t.Target(*tour->targets[i]).Icon(icons[i]).Title(titles[i]).Text(texts[i]).Step(i, 3);
+        if (i < 2) t.Action(L"Next", [self, i]() { (*self)(i + 1); });
+        else t.Action(L"Done", [tour]() { tour->tip->Close(); GalleryToast(L"Tour finished"); });
+        if (i > 0) t.Secondary(L"Back", [self, i]() { (*self)(i - 1); });
+        else t.Secondary(L"Skip", [tour]() { tour->tip->Close(); });
+        t.Open();
+    };
+    start.OnClick([show]() { (*show)(0); });
+    auto& g = Ex(page, L"Single hint", L"A tip with no buttons that closes when you click anywhere else.").Add<Row>();
+    g.Spacing(16.0f).AlignCross(CrossAlign::Center).MinSize(Size{640.0f, 220.0f});
+    auto& hint = g.Add<lg::Button>(L"What is this?");
+    auto& one = g.Add<lg::TeachingTip>();
+    one.Target(hint).Side(lg::TipSide::Right).Width(260.0f).LightDismiss(true).ShowClose(false)
+        .AccentColor(Color::Hex(0x059669)).Icon(lg::Icon::KitSparkle).Title(L"Liquid hints")
+        .Text(L"The pointer is not drawn: it is the neck of liquid joining the tip to its bead.");
+    lg::TeachingTip* op = &one;
+    hint.OnClick([op]() {
+        if (op->IsOpen()) op->Close();
+        else op->Open();
+    });
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -3000,6 +3052,7 @@ const PageSpec kPages[] = {
     {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
     {nullptr, L"date-picker", L"Date Picker", L"A field that pours out a month on frosted glass.", PageDatePicker},
     {nullptr, L"color-picker", L"Color Picker", L"A tinted bead; the panel flows out of it and back.", PageColorPicker},
+    {nullptr, L"teaching-tip", L"Teaching Tip", L"A bead condenses by a control and a pane of advice flows out of it.", PageTeachingTip},
     {L"Navigation", L"navigation-view", L"Navigation View", L"A pane of glass for the places in an app; the selection flows down its edge.", PageNavigationView},
     {nullptr, L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},
     {nullptr, L"segmented", L"Segmented", L"Options in a track; the choice is a drop of glass.", PageSegmented},
