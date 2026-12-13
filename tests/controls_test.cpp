@@ -485,6 +485,36 @@ static void TestSteps() {
     CHECK(st.Current() == 3);               // 不越界
 }
 
+static void TestDatePicker() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({800, 600});
+    // 日期选择：显示文字、打开后键盘在月历里选、Esc 关、中文与区间格式。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& dp = host.Add<lg::DatePicker>();
+    DateTime got{};
+    int n = 0;
+    dp.OnChange([&](DateTime d) { got = d; ++n; });
+    tree.Layout();
+    CHECK(!dp.HasValue() && dp.Text().empty() && dp.AbsoluteBounds().h == 40.0f);
+    dp.Value(DateTime{2026, 12, 13});
+    CHECK(dp.Text() == L"Dec 13, 2026" && n == 0);
+    dp.Open();
+    CHECK(dp.IsOpen());
+    CHECK(tree.KeyDown(0x27) && tree.KeyDown(0x0d));
+    CHECK(n == 1 && got.day == 14 && dp.Text() == L"Dec 14, 2026");
+    dp.Close();
+    CHECK(!dp.IsOpen());
+    dp.Open();
+    CHECK(dp.IsOpen() && tree.KeyDown(0x1b) && !dp.IsOpen());
+    dp.Chinese(true);
+    CHECK(dp.Text() == L"2026年12月14日");
+    dp.Chinese(false).Range(DateTime{2026, 12, 9}, DateTime{2026, 12, 3});
+    CHECK(dp.Text() == L"Dec 3 – Dec 9, 2026" && dp.RangeFirst().day == 3);
+    dp.Clear();
+    CHECK(!dp.HasValue() && dp.Text().empty());
+}
+
 static void TestSplitAndToolbar() {
     using namespace lg;
     rt::Tree tree;
@@ -662,6 +692,8 @@ int main() {
     TestNavigationView();
     std::puts("Steps");
     TestSteps();
+    std::puts("DatePicker");
+    TestDatePicker();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

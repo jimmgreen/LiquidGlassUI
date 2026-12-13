@@ -42,6 +42,7 @@
 #include "SlideToConfirm.h"
 #include "DateReel.h"
 #include "Calendar.h"
+#include "DatePicker.h"
 #include "TimePicker.h"
 #include "RadioGroup.h"
 #include "Progress.h"

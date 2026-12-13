@@ -122,7 +122,7 @@ void ModalSurface::PlaceViewport() {
                 pane_.y = std::clamp(a.y, top, bottom);
             }
         }
-        pane_.y += (1.0f - t) * 24.0f;
+        if (!morph_) pane_.y += (1.0f - t) * 24.0f;
     } else {
         const float offset = t * (pane_.w + 12.0f);
         pane_.x = place_ == Place::Left ? absolute_.x - pane_.w + offset : absolute_.Right() - offset;
@@ -153,14 +153,37 @@ void ModalSurface::DrawTop(Painter& painter, const Theme& theme) {
         if (!p->Visible() || !p->Enabled()) return;
     const float alpha = std::clamp(slide_.x, 0.0f, 1.0f);
     const auto page = PageOf(*this, theme);
-    const float radius = std::min({30.0f, pane_.w * 0.5f, pane_.h * 0.5f});
+    float radius = std::min({30.0f, pane_.w * 0.5f, pane_.h * 0.5f});
+    Rect shape = pane_;
+    float glass_a = alpha, content_a = alpha;
+    const bool morph = morph_ && anchor_ && anchor_->HostOf() == HostOf() && anchor_->Visible();
+    if (morph) {
+        // 远边领先（带回弹）、近边跟着（平方缓入）：面板像从触发器里倒出来，离开时颈部收细、断开。
+        const Rect a = anchor_->AbsoluteBounds();
+        const float lead = slide_.x, follow = alpha * alpha;
+        const bool below = pane_.y >= a.y;
+        auto mix = [](float from, float to, float k) { return from + (to - from) * k; };
+        const float x0 = mix(a.x, pane_.x, lead), x1 = mix(a.Right(), pane_.Right(), lead);
+        // 近边从锚点的下唇（上方展开时是上唇）出发：锚点上的文字始终露着，面板像从它的边缘涌出来。
+        const float lip = a.h * 0.35f;
+        const float y0 = below ? mix(a.Bottom() - lip, pane_.y, follow) : mix(a.y, pane_.y, lead);
+        const float y1 = below ? mix(a.Bottom(), pane_.Bottom(), lead) : mix(a.y + lip, pane_.Bottom(), follow);
+        shape = {x0, y0, std::max(1.0f, x1 - x0), std::max(1.0f, y1 - y0)};
+        radius = std::min({mix(a.h * 0.5f, 24.0f, alpha), shape.w * 0.5f, shape.h * 0.5f});
+        glass_a = kit::Smooth(0.0f, 0.12f, alpha);
+        content_a = kit::Smooth(0.55f, 0.95f, alpha);
+    }
     painter.PushClip(absolute_);
-    if (!preview_) painter.FillRect(absolute_, {0.0f, 0.0f, 0.0f, alpha * dim_});
-    DrawBoxShadow(painter, pane_, radius, 18.0f, 54.0f, {0.0f, 0.0f, 0.0f, alpha * 0.19f});
-    pane::Paint(painter, *this, pane_, radius, alpha, page.dark, page.stage, HostMaterial(*this));
-    painter.PushOpacity(alpha);
-    rt::DrawControlTree(painter, theme, ChildAt(0), pane_);
-    painter.PopOpacity();
+    if (!preview_ && dim_ > 0.0f) painter.FillRect(absolute_, {0.0f, 0.0f, 0.0f, alpha * dim_});
+    DrawBoxShadow(painter, shape, radius, 18.0f, 54.0f, {0.0f, 0.0f, 0.0f, alpha * (morph ? alpha : 1.0f) * 0.19f});
+    pane::Paint(painter, *this, shape, radius, glass_a, page.dark, page.stage, HostMaterial(*this));
+    if (content_a > 0.003f) {
+        if (morph) painter.PushRoundedClip(shape, radius);
+        painter.PushOpacity(content_a);
+        rt::DrawControlTree(painter, theme, ChildAt(0), pane_);
+        painter.PopOpacity();
+        if (morph) painter.PopRoundedClip();
+    }
     painter.PopClip();
 }
 

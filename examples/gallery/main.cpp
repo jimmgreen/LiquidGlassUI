@@ -1395,6 +1395,23 @@ void PageCalendar(lg::Window&, lg::Column& page) {
     more.Add<lg::Calendar>().SizeClass(lg::GlassSize::Small).FirstDayOfWeek(0).Select(lg::Calendar::FromDayNumber(n + 1));
 }
 
+void PageDatePicker(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // DatePicker：磨砂面板从清透胶囊里流出来，里面是月历；选中后沿原路流回胶囊。
+    const DateTime now = DateTime::Now();
+    const long n = lg::Calendar::DayNumber(now);
+    auto& row = Ex(page, L"Single and range", L"The panel pours out of the field; pick a day and it flows back.").Add<Row>();
+    row.Spacing(24.0f).AlignCross(CrossAlign::Start);
+    row.Add<lg::DatePicker>().Value(now).OnChange([](DateTime d) {
+        GalleryToast((std::to_wstring(d.year) + L"-" + std::to_wstring(d.month) + L"-" + std::to_wstring(d.day)).c_str());
+    });
+    row.Add<lg::DatePicker>().Width(280.0f).Range(lg::Calendar::FromDayNumber(n + 3), lg::Calendar::FromDayNumber(n + 9));
+    auto& more = Ex(page, L"Empty, Chinese and bounded", L"A placeholder until a day is chosen; days outside the bounds fade.").Add<Row>();
+    more.Spacing(24.0f).AlignCross(CrossAlign::Start);
+    more.Add<lg::DatePicker>();
+    more.Add<lg::DatePicker>().Chinese(true).Bounds(lg::Calendar::FromDayNumber(n - 5), lg::Calendar::FromDayNumber(n + 20));
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -2981,6 +2998,7 @@ const PageSpec kPages[] = {
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
     {nullptr, L"time-picker", L"Time Picker", L"A dial where the chosen hour is a drop that flows along the ring.", PageTimePicker},
     {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
+    {nullptr, L"date-picker", L"Date Picker", L"A field that pours out a month on frosted glass.", PageDatePicker},
     {nullptr, L"color-picker", L"Color Picker", L"A tinted bead; the panel flows out of it and back.", PageColorPicker},
     {L"Navigation", L"navigation-view", L"Navigation View", L"A pane of glass for the places in an app; the selection flows down its edge.", PageNavigationView},
     {nullptr, L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},

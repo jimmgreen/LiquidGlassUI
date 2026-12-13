@@ -168,6 +168,12 @@ Calendar& Calendar::SizeClass(GlassSize size) {
     return *this;
 }
 
+Calendar& Calendar::Bare(bool on) {
+    bare_ = on;
+    Invalidate();
+    return *this;
+}
+
 Calendar& Calendar::AccentColor(lg::Color color) {
     accent_ = color;
     Invalidate();
@@ -572,7 +578,7 @@ void Calendar::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const lg::Rect grid = GridRect();
 
     // 面板：磨砂玻璃（Dialog / 弹出面同一组值）。
-    pane::Paint(painter, *this, absolute_, kPanelRadius, alpha, dark, Surface(theme), ResolveMaterial(), 48.0f);
+    if (!bare_) pane::Paint(painter, *this, absolute_, kPanelRadius, alpha, dark, Surface(theme), ResolveMaterial(), 48.0f);
 
     // 液珠就位（第一次 / 翻月后直接落在新位置，随网格一起滑入）。
     const int ia = has_a_ ? IndexOf(DayNumber(a_)) : -1;

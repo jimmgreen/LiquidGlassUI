@@ -142,6 +142,7 @@ add_library(liquidglass STATIC
     src/controls/slide_to_confirm.cpp
     src/controls/date_reel.cpp
     src/controls/calendar.cpp
+    src/controls/date_picker.cpp
     src/controls/time_picker.cpp
     src/controls/radio_group.cpp
     src/controls/progress.cpp

@@ -34,6 +34,9 @@ protected:
     Place place_ = Place::Center;
     bool dismiss_outside_ = false;
     float dim_ = 0.30f;
+    // 从锚点长出来（DatePicker 的弹出面）：玻璃从锚点的形状流成面板——远边领先、近边跟着，
+    // 内容在后半程淡入、裁在玻璃里；关上时沿原路流回锚点。需要 anchor_；不影响其它模态面。
+    bool morph_ = false;
 
 private:
     using lg::Panel::Add;

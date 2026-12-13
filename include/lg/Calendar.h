@@ -37,6 +37,7 @@ public:
     Calendar& Chinese(bool on);                      // “2026年12月”与“一 二 … 日”
     Calendar& SizeClass(GlassSize size);             // Small 32 / Medium 36 / Large 40
     Calendar& AccentColor(lg::Color color);
+    Calendar& Bare(bool on);                         // 不画自己的磨砂面板（嵌进弹出面 / 卡片时用）
     Calendar& OnChange(std::function<void(DateTime)> fn) {
         change_ = std::move(fn);
         return *this;
@@ -105,6 +106,7 @@ private:
 
     int year_ = 2026, month_ = 1, first_weekday_ = 1;
     bool chinese_ = false;
+    bool bare_ = false;
     CalendarMode mode_ = CalendarMode::Single;
     GlassSize size_ = GlassSize::Medium;
     lg::Color accent_{0.0f, 0.0f, 0.0f, 0.0f};
