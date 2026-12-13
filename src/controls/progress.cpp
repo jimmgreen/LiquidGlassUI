@@ -151,16 +151,20 @@ void Progress::Draw(lg::Painter& painter, const lg::Theme& theme) {
     int n = 0;
     // 不压裁剪：两段都是同半径圆角矩形，天然落在轨道内。
     painter.FillRoundedRect(track, r, WithAlpha(well, alpha));
+    // 凹槽：上壁背光、下壁受光（Divider 刻痕同一语言），读成刻进玻璃的槽而不是一条平涂的灰。
+    painter.DrawInnerLight(track, r, lg::Color{0, 0, 0, (dark ? 0.24f : 0.07f) * alpha},
+                           lg::Color{1, 1, 1, (dark ? 0.06f : 0.6f) * alpha});
     layers[n++] = {OverlayKind::Rect, track, r, well};
     if (fill.w > 0.1f) {
         // 液体比轨道窄的时候（刚涌出 / 快收拢）半径跟着缩，保持是一颗胶囊而不是被压扁的方块。
         const float fr = std::min(r, fill.w * 0.5f);
-        painter.FillRoundedRect(fill, fr, WithAlpha(accent, alpha));
-        // 液面一道细高光：让蓝色读成凹槽里的液体，而不是一块平涂。
-        if (fill.w > track.h) {
-            const lg::Rect hl{fill.x + fr * 0.6f, fill.y + 1.0f, std::max(0.0f, fill.w - fr * 1.2f), 1.2f};
-            painter.FillRoundedRect(hl, 0.6f, lg::Color{1, 1, 1, 0.32f * alpha});
-        }
+        // 液柱上亮下饱和，液面一道贴着圆角的月牙高光：读成凹槽里的液体，而不是一块平涂。
+        // 不在液柱内另画一根直线段，否则会像一条浮着的横线。
+        const float lift = dark ? 0.2f : 0.28f;
+        const lg::Color top{accent.r + (1 - accent.r) * lift, accent.g + (1 - accent.g) * lift,
+                            accent.b + (1 - accent.b) * lift, accent.a};
+        painter.FillRoundedRectLinear(fill, fr, WithAlpha(top, alpha), WithAlpha(accent, alpha));
+        if (fill.w > track.h) painter.DrawInnerLight(fill, fr, lg::Color{1, 1, 1, 0.42f * alpha}, lg::Color{0, 0, 0, 0});
         layers[n++] = {OverlayKind::Rect, fill, fr, accent};
     }
     if (indeterminate_) return;
