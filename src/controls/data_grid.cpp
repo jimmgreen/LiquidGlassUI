@@ -46,6 +46,17 @@ lg::Color Mix(lg::Color a, lg::Color b, float t) {
     return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
+// 顶部高光贴着圆角描边走，只取上沿并分两层淡出。不在边内另画一根直线段，否则会像一条浮着的横线。
+void TopRim(lg::Painter& p, lg::Rect r, float radius, lg::Color c) {
+    const lg::Rect ring = r.Inset(0.5f, 0.5f);
+    p.PushClip({r.x - 1, r.y - 1, r.w + 2, r.h * 0.2f + 1});
+    p.StrokeRoundedRect(ring, radius - 0.5f, c, 1.0f);
+    p.PopClip();
+    p.PushClip({r.x - 1, r.y - 1, r.w + 2, r.h * 0.4f + 1});
+    p.StrokeRoundedRect(ring, radius - 0.5f, Alpha(c, 0.5f), 1.0f);
+    p.PopClip();
+}
+
 // 悬停底板在行间滑行；进度条数值变化时补间。都只在运动中 Animate。
 constexpr kit::SpringParam kGlide{24.0f, 0.82f};
 constexpr kit::SpringParam kFill = kit::FromDuration(0.55f, 0.1f);
@@ -589,11 +600,11 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
             spec.press = std::min(1.0f, std::abs(lens.v) * 0.05f);
             spec.swell = 1.006f;
             cap::Paint(p, owner, spec);
-            // 淡色染透 + 顶部一层高光，边缘一圈细亮线：像透镜，不像色块。
+            // 淡色染透 + 顶部一层高光，上沿一道贴着圆角的亮边：像透镜，不像色块。
             p.FillRoundedRect(r, 11, Alpha(page.ring, page.dark ? 0.2f : 0.085f));
             p.FillRoundedRectLinear(r.Inset(1, 1), 10, Alpha(white, page.dark ? 0.09f : 0.42f), Alpha(white, 0.0f));
             p.StrokeRoundedRect(r.Inset(0.5f, 0.5f), 10.5f, Alpha(page.ring, page.dark ? 0.42f : 0.26f), 0.8f);
-            p.FillRoundedRect({r.x + 14, r.y + 1, std::max(0.0f, r.w - 28), 1}, 0.5f, Alpha(white, page.dark ? 0.18f : 0.85f));
+            TopRim(p, r, 11, Alpha(white, page.dark ? 0.16f : 0.7f));
         }
     }
     for (int i = first; i < last; ++i) {
@@ -631,7 +642,7 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
             } else if (col.kind == GridKind::Progress) {
                 const int n = static_cast<int>(std::clamp(Decimal(value).value_or(0), 0.0, 100.0));
                 if (!prepare && box.w > 50) {
-                    // 嵌进玻璃的槽：上深下浅；液柱上亮下饱和，顶边一道高光。满格转成功色。
+                    // 嵌进玻璃的槽：上深下浅；液柱上亮下饱和。满格转成功色。
                     const lg::Rect track{box.x, std::round(box.y + box.h / 2) - 3, box.w - 46, 6};
                     p.FillRoundedRectLinear(track, 3, Alpha(page.foreground, page.dark ? 0.17f : 0.11f),
                         Alpha(page.foreground, page.dark ? 0.09f : 0.05f));
@@ -641,8 +652,6 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
                         fill.w = std::max(6.0f, track.w * shown * 0.01f);
                         const auto tint = Mix(page.ring, t.success, kit::Smooth(96.0f, 100.0f, shown));
                         p.FillRoundedRectLinear(fill, 3, Mix(tint, white, page.dark ? 0.22f : 0.3f), tint);
-                        if (fill.w > 10) p.FillRoundedRect({fill.x + 3, fill.y + 1, fill.w - 6, 1}, 0.5f,
-                            Alpha(white, page.dark ? 0.35f : 0.6f));
                     }
                 }
                 run.Set(std::to_wstring(n) + L"%", type::kCaption, 500);
@@ -664,8 +673,7 @@ void GridBody::Paint(lg::Painter& p, const lg::Theme& t, bool prepare) {
                     if (pressed) p.FillRoundedRect(pill, rr, Alpha(page.foreground, page.dark ? 0.08f : 0.06f));
                     p.StrokeRoundedRect(pill.Inset(0.4f, 0.4f), rr - 0.4f,
                         over ? Alpha(page.ring, page.dark ? 0.55f : 0.4f) : Alpha(page.foreground, page.dark ? 0.16f : 0.11f), 0.8f);
-                    if (!pressed) p.FillRoundedRect({pill.x + rr, pill.y + 1, std::max(0.0f, pill.w - 2 * rr), 1}, 0.5f,
-                        Alpha(white, page.dark ? 0.22f : 0.95f));
+                    if (!pressed) TopRim(p, pill, rr, Alpha(white, page.dark ? 0.12f : 0.9f));
                 }
                 if (col.kind == GridKind::Choice && owner.CanEdit(r, c)) {
                     // 下拉箭头平时退到背景里，只在指向或选中的行露出来。
