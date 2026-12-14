@@ -576,6 +576,32 @@ static void TestTimeline() {
     CHECK(t.Selected() == 2 && n == 4);
 }
 
+static void TestChart() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 400});
+    // 图表：自动坐标轴按 1/2/2.5/5 取整；← → Home End 移动选中并回调；换数据后数量 / 选中夹紧。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& c = host.Add<lg::Chart>();
+    int got = -2, n = 0;
+    c.Width(400.0f).Height(200.0f).OnSelect([&](int i) { got = i; ++n; });
+    c.Values({820, 932, 1904});
+    tree.Layout();
+    CHECK(c.Count() == 3 && c.AxisMin() == 0.0 && c.AxisMax() == 2000.0 && c.Selected() == -1);
+    CHECK(c.AbsoluteBounds().h == 200.0f && c.AbsoluteBounds().w > 0.0f);   // 宽由宿主排布决定
+    c.Focus();
+    CHECK(tree.KeyDown(0x27) && c.Selected() == 0 && got == 0 && n == 1);
+    CHECK(tree.KeyDown(0x23) && c.Selected() == 2 && n == 2);
+    CHECK(tree.KeyDown(0x27) && c.Selected() == 2 && n == 2);
+    CHECK(tree.KeyDown(0x25) && c.Selected() == 1 && got == 1);
+    c.Values({5, 7});
+    CHECK(c.Count() == 2 && c.Selected() == 1 && c.AxisMax() == 8.0 && c.ValueAt(1) == 7.0);
+    c.Values({3});
+    CHECK(c.Selected() == -1 && c.AxisMax() == 4.0);
+    c.Range(0.0, 100.0);
+    CHECK(c.AxisMax() == 100.0);
+}
+
 static void TestAutoSuggest() {
     using namespace lg;
     rt::Tree tree;
@@ -826,6 +852,8 @@ int main() {
     TestGauge();
     std::puts("Timeline");
     TestTimeline();
+    std::puts("Chart");
+    TestChart();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

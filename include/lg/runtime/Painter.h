@@ -74,6 +74,8 @@ public:
     void DrawIcon(std::wstring_view glyph, const Rect& r, float size, Color color, Align align = Align::Center, float weight = -1.0f);   // 胶囊拇指（不可见时空操作）
     // 开口折线：一条 path，圆头只在两端、折点圆角连接。
     void StrokeOpenPolyline(const Point* pts, int n, Color color, float width = 1.4f, bool dashed = false);
+    // 闭合多边形，竖向线性渐变：y_top 处为 top 色、y_bottom 处为 bottom 色（面积图的液面）。
+    void FillPolygonLinear(const Point* pts, int n, Color top, Color bottom, float y_top, float y_bottom);
     // 圆弧：角度制，0° 指向右，正值顺时针；圆头。
     void DrawArc(Point center, float radius, float start_degrees, float sweep_degrees, Color color, float width = 2.0f);
     // 线型 chevron（viewBox 24 的 6,9 → 12,15 → 18,9）：size = 外接正方形边长，degrees 0 朝下、正值顺时针。

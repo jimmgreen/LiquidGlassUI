@@ -1575,6 +1575,63 @@ void PageTimeline(lg::Window&, lg::Column& page) {
     });
 }
 
+void PageChart(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // Chart：Area 平滑曲线 + 渐隐液面、玻璃珠沿曲线滑；Bars 玻璃管里升起的液柱。换数据时液体一波一波流过去。
+    auto& sec = Ex(page, L"Traffic and builds", L"Hover or click a point; focus a chart and use the arrow keys. Shuffle pours in new data.").Add<Column>();
+    sec.Spacing(16.0f);
+    auto& row = sec.Add<Row>();
+    row.Spacing(32.0f).AlignCross(CrossAlign::Start);
+    static unsigned seed = 11u;
+    auto next = [] { seed = seed * 1103515245u + 12345u; return static_cast<double>((seed >> 16) % 1000u) / 1000.0; };
+
+    auto& left = row.Add<Column>();
+    left.Spacing(10.0f);
+    auto& area = left.Add<lg::Chart>();
+    area.Width(400.0f).Height(210.0f).Unit(L"visits");
+    area.Labels({L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"});
+    area.Values({820, 932, 901, 1134, 1290, 1330, 1184, 1420, 1602, 1488, 1730, 1904});
+    lg::Chart* ap = &area;
+    left.Add<Row>().Add<lg::Button>(L"Shuffle").OnClick([ap, next]() {
+        std::vector<double> v;
+        double x = 600.0 + next() * 600.0;
+        for (int i = 0; i < 12; ++i) {
+            x = std::max(150.0, x + (next() - 0.42) * 420.0);
+            v.push_back(std::round(x));
+        }
+        ap->Values(std::move(v));
+    });
+
+    auto& right = row.Add<Column>();
+    right.Spacing(10.0f);
+    auto& bars = right.Add<lg::Chart>();
+    bars.Kind(ChartKind::Bars).Width(400.0f).Height(210.0f).Unit(L"min").Decimals(0).AccentColor(Color::Hex(0x7C3AED));
+    bars.Labels({L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"});
+    bars.Values({42, 58, 37, 71, 64, 18, 9});
+    lg::Chart* bp = &bars;
+    right.Add<Row>().Add<lg::Button>(L"Shuffle").Tint(Color::Hex(0x7C3AED)).OnClick([bp, next]() {
+        std::vector<double> v;
+        for (int i = 0; i < 7; ++i) v.push_back(std::round(5.0 + next() * (i < 5 ? 90.0 : 30.0)));
+        bp->Values(std::move(v));
+    });
+
+    auto& detail = sec.Add<LiveText>(400.0f);
+    detail.SetText(L"Nothing selected");
+    LiveText* dp = &detail;
+    area.OnSelect([dp, ap](int i) {
+        static const wchar_t* m[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+        wchar_t b[64];
+        std::swprintf(b, 64, L"Traffic: %ls, %.0f visits", m[i], ap->ValueAt(i));
+        dp->SetText(b);
+    });
+    bars.OnSelect([dp, bp](int i) {
+        static const wchar_t* d[] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
+        wchar_t b[64];
+        std::swprintf(b, 64, L"Builds: %ls, %.0f min", d[i], bp->ValueAt(i));
+        dp->SetText(b);
+    });
+}
+
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
@@ -3160,6 +3217,7 @@ const PageSpec kPages[] = {
     {nullptr, L"rating", L"Rating", L"Stars as drops of amber glass that condense as the level rises.", PageRating},
     {nullptr, L"gauge", L"Gauge", L"A ring of liquid that pours to the value, with a glass bead at its head.", PageGauge},
     {nullptr, L"timeline", L"Timeline", L"Liquid pours down a groove to the current stop; a glass pill glides to the selection.", PageTimeline},
+    {nullptr, L"chart", L"Chart", L"Area and bar charts whose liquid flows in waves; a glass readout glides along the data.", PageChart},
     {nullptr, L"slide-to-confirm", L"Slide to Confirm", L"Drag the knob to the end to confirm.", PageSlide},
     {nullptr, L"date-reel", L"Date Reel", L"Spin reels to pick a date and time.", PageDateReel},
     {nullptr, L"time-picker", L"Time Picker", L"A dial where the chosen hour is a drop that flows along the ring.", PageTimePicker},

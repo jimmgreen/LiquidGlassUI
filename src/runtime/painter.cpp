@@ -324,6 +324,24 @@ void Painter::StrokeOpenPolyline(const Point* pts, int n, Color color, float wid
     dc_->DrawGeometry(path.Get(), impl_->Brush(color), width, impl_->Stroke(dashed));
 }
 
+void Painter::FillPolygonLinear(const Point* pts, int n, Color top, Color bottom, float y_top, float y_bottom) {
+    if (!dc_ || !pts || n < 3 || (top.a <= 0.0f && bottom.a <= 0.0f) || !impl_->factory) return;
+    ID2D1LinearGradientBrush* b = impl_->Linear(top, bottom);
+    if (!b) return;
+    ComPtr<ID2D1PathGeometry> path;
+    if (FAILED(impl_->factory->CreatePathGeometry(&path))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(path->Open(&sink))) return;
+    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    sink->BeginFigure(ToD2D(pts[0]), D2D1_FIGURE_BEGIN_FILLED);
+    for (int i = 1; i < n; ++i) sink->AddLine(ToD2D(pts[i]));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return;
+    b->SetStartPoint({pts[0].x, y_top});
+    b->SetEndPoint({pts[0].x, y_bottom > y_top + 0.5f ? y_bottom : y_top + 0.5f});
+    dc_->FillGeometry(path.Get(), b);
+}
+
 void Painter::DrawArc(Point center, float radius, float start_degrees, float sweep_degrees, Color color, float width) {
     if (!dc_ || radius <= 0.0f || color.a <= 0.0f || width <= 0.0f || !impl_->factory) return;
     float sweep = std::clamp(sweep_degrees, -360.0f, 360.0f);

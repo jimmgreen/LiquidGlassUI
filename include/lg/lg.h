@@ -56,6 +56,7 @@
 #include "Steps.h"
 #include "Gauge.h"
 #include "Timeline.h"
+#include "Chart.h"
 #include "Avatar.h"
 #include "Chip.h"
 #include "ColorPicker.h"
