@@ -1,23 +1,18 @@
-"""LiquidGlassUI 标志生成器 v6 —— 液态玻璃开关。只在改标志时运行，不参与构建；依赖 numpy / scipy / Pillow。
+"""LiquidGlassUI 标志生成器 v7 —— 「错位」。只在改标志时运行，不参与构建；依赖 numpy / scipy / Pillow。
 用法：python tools/genlogo.py [仓库根目录]
 输出：docs/logo.svg（512 px 内嵌 PNG）、docs/logo-small.svg、examples/gallery/resources/app.ico（16–256）。
 
-设计：库最有辨识度的东西——开关的玻璃滑钮。墨蓝方块里一条开着的开关：凹槽里亮着强调色（#3291FF 一系），
-滑钮停在尽头、正处在“被拖动时变成透镜”的那一刻：一颗横向略拉长的圆顶厚玻璃，把身下的强调色胶囊放大、
-弯成更饱满的弧，轨道的上下沿在透镜边上被压弯。
-做法（纯 numpy 光线追迹，物理量一致）：
-  · 折射：视线在滑钮顶面按斯涅尔定律折进玻璃，落到下层取样。
-  · 色散：R / G / B 三个折射率（1.44 / 1.50 / 1.60）各取样一次 → 透镜边缘与被压弯的轨道沿分出细彩边。
-  · 光感：左上主光的锐利高光沿圆顶走；受光侧贴边亮线 + 棱镜彩边，背光侧弱亮线；
-          填充自己是玻璃（上沿一道细亮边）、向外微微发光；滑钮把蓝光聚到身下，一团柔和的焦散替掉一部分影子。
-  · 16–48 px 用小尺寸版：轨道更粗、滑钮是磨砂白玻璃，缩到 16 px 仍是一眼认得出的开关。
+设计（参照苹果 Liquid Glass 图标规范：图形大、形状简单、边缘利落、只做一个光学动作）：
+  墨蓝方块上一枚冷色圆（青→蓝→紫，微微发光），被一块斜放的厚玻璃板穿过。
+  · 折射：玻璃板里的那一段圆整体错开（像水里的筷子），圆在玻璃两端“断”成一级台阶。
+  · 色散：错开时 R / G / B 走的距离不同（0.86 / 1.0 / 1.16），台阶处的圆轮廓分出细彩边。
+  · 光感：顶光；玻璃板沿圆角走的亮边 + 受光侧棱镜彩边，倒角处轻微透镜；圆的上沿一道细亮边。
+  16–48 px 用小尺寸版：圆更大、板更宽、错位更大、玻璃更亮，缩到 16 px 仍看得出“圆被玻璃错开”。
 """
 import base64, io, math, os, struct, sys
 import numpy as np
 from scipy import ndimage as ndi
 from PIL import Image
-
-
 
 def s2l(c): c = np.asarray(c, np.float32); return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 def l2s(c): c = np.clip(c, 0, 1); return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
@@ -136,7 +131,7 @@ def finish_tile(cv, img, half=232.0, rim=True):
     if rim:
         e = np.exp(-np.clip(sd, 0, None) / 1.0)
         tv = cv.ys / 512
-        img = img + (e * (0.06 + np.clip(1 - tv / 0.4, 0, 1) * 0.30))[..., None]
+        img = img + (e * (0.10 + np.clip(1 - tv / 0.4, 0, 1) * 0.30))[..., None]
     return np.concatenate([np.clip(img, 0, 1), tile[..., None]], -1)
 
 
@@ -194,86 +189,62 @@ def tube(cv, sd, hw, thick):
     return ndi.gaussian_filter(h, 0.7 * cv.SS)
 
 
-def ink_bg(top='#0e1426', bot='#05070f'):
-    t = (ys / 512)[..., None]
+def vgrad(top, bot, y0=0, y1=512):
+    t = np.clip((ys - y0) / (y1 - y0), 0, 1)[..., None]
     return hexc(top) * (1 - t) + hexc(bot) * t
 
 
-def beam(x0, y0, x1, y1, w, col, soft=1.0):
-    """一道光：线段 + 高斯截面。"""
-    dx, dy = x1 - x0, y1 - y0; L2 = dx * dx + dy * dy
-    t = np.clip(((xs - x0) * dx + (ys - y0) * dy) / L2, 0, 1)
-    px, py = x0 + t * dx, y0 + t * dy
-    dd = np.sqrt((xs - px) ** 2 + (ys - py) ** 2)
-    return np.exp(-(dd / w) ** 2 * soft)[..., None] * hexc(col)
+def ramp(t, cols):
+    t = np.clip(t, 0, 1); n = len(cols) - 1
+    i = np.minimum((t * n).astype(int), n - 1); f = (t * n - i)[..., None]
+    C = np.stack([hexc(c) for c in cols])
+    return C[i] * (1 - f) + C[i + 1] * f
 
 
-def glow(cx, cy, r, col, k):
-    d2 = ((xs - cx) ** 2 + (ys - cy) ** 2) / (r * r)
-    return (np.exp(-d2 * 2.2) * k)[..., None] * hexc(col)
-
-
-def render(which='S', SS=3):
-    """which: 'S' = 大图，'Ss' = 小尺寸版。返回 N×N×4（线性 RGB + 覆盖率）。"""
+def render(which='Zd', SS=3):
+    """which: 'Zd' = 大图，'Zss' = 小尺寸版。返回 N×N×4（线性 RGB + 覆盖率）。"""
     global cv, xs, ys
     cv = Canvas(SS)
     xs, ys = cv.xs, cv.ys
-    # 开关：库最有辨识度的东西——液态玻璃的滑钮。凹槽里左边是亮起来的强调色，玻璃滑钮压在亮与暗的分界上：
-    # 分界在滑钮里被放大、弯成弧，边上分出细彩边；滑钮自己是一颗圆顶的厚玻璃。
-    dark_ = True                      # 标志只出深色方块（浅色分支留作以后做浅色变体）
-    small_ = which == 'Ss'
-    bg = ink_bg('#151d3b', '#060912') if dark_ else ink_bg('#f5f8fd', '#dde5f2')
-    tcx, tcy, thw, thh = (256, 256, 196, 74) if small_ else (256, 256, 180, 56)
-    sdt = cv.sd_rrect(tcx, tcy, thw, thh, thh)
-    tc = cv.cover(sdt)
-    # 凹槽：比底色深一档，上沿内阴影、下沿一道亮
-    groove = hexc('#0c1330') if dark_ else hexc('#cdd6e6')
-    inner = np.exp(-np.clip(sdt, 0, None) / 10.0)
-    top = np.clip((tcy - ys) / thh, 0, 1)
-    gcol = groove[None, None] * np.ones_like(bg)
-    gcol = gcol * (1 - 0.5 * (inner * top)[..., None]) if dark_ else gcol * (1 - 0.18 * (inner * top)[..., None])
-    # 亮起来的一段（左端到 FX），强调色渐变 + 微微发光
-    FX = 256 + 180 - 7
-    # 亮的一段是一颗从左端伸到滑钮中心的胶囊（圆头），被滑钮的透镜放大、弯折
-    fl = (tcx - thw + 7, FX)
-    sdf = cv.sd_rrect((fl[0] + fl[1]) / 2, tcy, (fl[1] - fl[0]) / 2, thh - 7, thh - 7)
-    fill = cv.cover(sdf)
-    tt = np.clip((xs - (tcx - thw)) / (FX - (tcx - thw)), 0, 1)[..., None]
-    fcol = hexc('#2f6cf0') * (1 - tt) + hexc('#7cc4ff') * tt
-    vy = np.clip((ys - (tcy - thh)) / (2 * thh), 0, 1)[..., None]
-    fcol = fcol * (1.12 - 0.3 * vy)
-    # 填充自己也是玻璃：上沿一道贴着圆角走的细亮边
-    fl_top = np.exp(-np.clip(sdf, 0, None) / 1.6) * np.clip((tcy - ys) / (thh - 7), 0, 1) ** 0.7
-    fcol = fcol + (fl_top * 0.55)[..., None]
-    gcol = gcol * (1 - fill[..., None]) + fcol * fill[..., None]
-    lip = np.exp(-np.abs(sdt) / 1.2) * np.clip((ys - tcy) / thh, 0, 1)
-    bg = bg * (1 - tc[..., None]) + gcol * tc[..., None] + (lip * (0.25 if dark_ else 0.8))[..., None]
-    halo = np.exp(-np.clip(-sdt, 0, None) / 30.0) * (1 - tc) * np.clip((FX + 30 - xs) / 200, 0, 1)
-    bg = bg + halo[..., None] * hexc('#3291ff') * (0.12 if dark_ else 0.05)
-    # 滑钮：横向略拉长的圆顶厚玻璃
-    if small_:
-        kx, ky = 352, 256
-        sdk = cv.sd_rrect(kx, ky, 96, 92, 92)
-        h = tube(cv, sdk, 92, 40)
+    # 错位：一枚冷色圆，被一块斜放的厚玻璃板横穿；玻璃里的那一段圆整体错开（像水里的筷子），
+    # 错开时 R/G/B 走的距离不同，圆的轮廓在玻璃里分出彩边。图形简单，16 px 也认得出“圆被玻璃错开”。
+    dk = which in ('Zd', 'Zss')
+    small_ = which == 'Zss'
+    spec_ = False                      # 光谱色版本未采用
+    base = vgrad('#1c2247', '#0a0d20') if dk else vgrad('#fdfdff', '#e9edf4')
+    cx, cy, r = (256, 256, 172) if small_ else (256, 256, 148)
+    def disc_layer(ox, oy):
+        sdd = cv.sd_circle(cx + ox, cy + oy, r); c = cv.cover(sdd)
+        t = np.clip((ys - (cy + oy - r)) / (2 * r), 0, 1)
+        col = ramp(t, ['#ffb36b', '#ff6f91', '#a66cff', '#4f7dff', '#47d1ff'] if spec_ else ['#72e4ff', '#3a9bff', '#3b5cf0', '#7650f0'])
+        col = col + (np.exp(-np.clip(sdd, 0, None) / 1.4) * np.clip(-(ys - cy - oy) / r, 0, 1) ** 1.5 * 0.6)[..., None]
+        out = base * (1 - c[..., None]) + col * c[..., None]
+        if dk:
+            out = out + (np.exp(-np.clip(-sdd, 0, None) / 30) * (1 - c))[..., None] * hexc('#3291ff') * 0.16
+        return out
+    bg = disc_layer(0, 0)
+    ang = math.radians(-27)
+    sdg = cv.sd_rrect(256, 256, 70, 214, 70, angle=ang) if small_ else cv.sd_rrect(256, 256, 54, 206, 54, angle=ang)
+    # 玻璃板里的内容：沿板的法向错开，三通道错开量不同（色散）
+    nxp, nyp = math.cos(ang), math.sin(ang)
+    sh = np.zeros_like(bg)
+    for ch, k in ((0, 0.86), (1, 1.0), (2, 1.16)):
+        m = 1.5 if small_ else 1.0
+        L = disc_layer(m * (-30 * k * nxp + 34 * k * nyp), m * (-30 * k * nyp - 34 * k * nxp))
+        sh[..., ch] = L[..., ch]
+    g = cv.cover(sdg)[..., None]
+    under = bg * (1 - g) + sh * g
+    h = slab(cv, sdg, thick=18, bevel=16)
+    if dk:
+        img = glass_layer(cv, under, sdg, h, gap=6, frost=0.0, shadow=0.35, shadow_off=(0, 12), shadow_blur=16, env_bot='#0a0e1e',
+                          env_top='#e6edfb', env_pow=1.8, window=0.0, spec_k=1.4, prism_k=0.9, band_k=0.12, rim_w=1.3, exag=0.9,
+                          light=(0.0, -0.9, 0.45), body=(0.22 if small_ else 0.06), body_col='#bcd0ff', rim_k=(1.8 if small_ else 1.0))
     else:
-        kx, ky = 350, 256
-        sdk = cv.sd_rrect(kx, ky, 98, 80, 80)
-        h = tube(cv, sdk, 80, 36)
-    # 滑钮把强调色的光聚到身下的方块上：一团柔和的蓝白焦散（替掉一部分影子）
-    caus = np.exp(-(((xs - kx - 8) / 70) ** 2 + ((ys - ky - 64) / 26) ** 2))
-    bg = bg + caus[..., None] * hexc('#8cc4ff') * (0.10 if dark_ else 0.05)
-    if small_:
-        img = glass_layer(cv, bg, sdk, h, gap=15, frost=6.0, shadow=0.45, shadow_off=(4, 10), shadow_blur=10, env_bot='#5a6680', env_top='#ffffff',
-                          env_pow=1.5, window=0.0, spec_k=2.0, prism_k=0.6, band_k=0.2, rim_w=3.0, body=0.62, body_col='#eef3ff')
-    elif dark_:
-        img = glass_layer(cv, bg, sdk, h, gap=15, frost=0.0, shadow=0.38, shadow_off=(6, 14), shadow_blur=14, env_bot='#05070d', env_top='#d6e0f5',
-                          env_pow=2.2, window=0.0, spec_k=2.6, prism_k=0.85, band_k=0.25, rim_w=1.5)
-    else:
-        img = glass_layer(cv, bg, sdk, h, gap=15, frost=0.0, shadow=0.20, shadow_off=(6, 14), shadow_blur=14, env_bot='#6f7d99', env_top='#ffffff',
-                          env_pow=1.2, window=0.9, spec_k=2.2, prism_k=0.7, band_k=0.2, rim_w=1.5)
+        img = glass_layer(cv, under, sdg, h, gap=6, frost=0.0, shadow=0.14, shadow_off=(0, 12), shadow_blur=16, env_bot='#dfe6f2',
+                          env_top='#ffffff', env_pow=1.0, window=0.0, spec_k=1.3, prism_k=0.9, band_k=0.05, rim_w=1.3, exag=0.9,
+                          light=(0.0, -0.9, 0.45), body=0.07, body_col='#ffffff')
 
     return finish_tile(cv, img)
-
 
 
 def png_bytes(im):
@@ -284,7 +255,7 @@ def svg_wrap(im):
     b64 = base64.b64encode(png_bytes(im)).decode()
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">\n'
             '<title>LiquidGlassUI</title>\n'
-            '<!-- 由 tools/genlogo.py 光线追迹生成：液态玻璃开关（折射 + 色散 + 焦散） -->\n'
+            '<!-- 由 tools/genlogo.py 光线追迹生成：错位：圆被厚玻璃板错开（折射 + 色散） -->\n'
             '<image width="512" height="512" xlink:href="data:image/png;base64,%s"/>\n</svg>\n' % b64)
 
 
@@ -299,8 +270,8 @@ def write_ico(path, images):
 
 if __name__ == '__main__':
     root = next((a for a in sys.argv[1:] if not a.startswith('--')), os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-    big = render('S', 3)
-    small = render('Ss', 2)
+    big = render('Zd', 3)
+    small = render('Zss', 3)
     os.makedirs(os.path.join(root, 'docs'), exist_ok=True)
     open(os.path.join(root, 'docs', 'logo.svg'), 'w', encoding='utf-8', newline='\n').write(svg_wrap(to_image(big, 512)))
     open(os.path.join(root, 'docs', 'logo-small.svg'), 'w', encoding='utf-8', newline='\n').write(svg_wrap(to_image(small, 128)))
