@@ -7,6 +7,8 @@
 //                                         到达尽头即确认（手指还按着）；顶着起点时墙会让一点
 //   等待            Sending ((◌))        轨道收拢成滑钮外的一圈；箭头换成转圈
 //   成功               Sent  ( ✓ )       玻璃染成填充色，箭头的三点弯成勾，滑钮鼓一下（按钮的两根弹簧）；
+//                                         同时一圈四色涟漪（Sweep 的小号：pale 在最外、light、填充色、deep）
+//                                         从滑钮荡开、淡出（约 0.9 s，只在成功那一刻；减少动态时不放）；
 //                                         ResetAfter 时轨道先张开、标签随它的边离开，滑钮随后飞回起点，撞墙时压扁一点
 // 甩动也能确认：松手时最后 80 ms 每毫秒仍向前 ≥ 0.6 px 且过了一半。Threshold（默认 0.9）之后松手确认。
 // 键盘：← → 移十分之一，PageUp/PageDown 四分之一，End 确认，Home 回去，按住 Space / Enter 0.9 s 滑到尽头。
@@ -60,6 +62,11 @@ public:
         hint_ = on;
         return *this;
     }
+    SlideToConfirm& CompleteWave(bool on) {   // 成功时放一圈四色涟漪（默认开）
+        wave_ = on;
+        return *this;
+    }
+    bool Waving() const noexcept { return ripple_ >= 0.0f; }
     SlideToConfirm& Shimmer(bool on) {
         shimmer_ = on;
         Invalidate();
@@ -117,6 +124,8 @@ protected:
     double AutomationRangeValue() const override { return state_ == State::Idle ? 0.0 : 100.0; }
     double AutomationRangeMin() const noexcept override { return 0.0; }
     double AutomationRangeMax() const noexcept override { return 100.0; }
+    bool AutomationSetRange(double value) override;   // 读屏 / UIA 设到 100 = 确认（与滑到头同一条路）
+    bool AutomationIsReadOnly() const noexcept override { return !Usable(); }   // 能确认时可写
 
 private:
     enum class Input : uint8_t { None, Drag, Hold, Keys };
@@ -158,6 +167,8 @@ private:
     kit::Spring x_{}, tail_{}, swell_{}, collapse_{}, spin_{}, dissolve_{}, morph_{}, swap_{}, pop_x_{}, pop_y_{};
     float ink_mix_ = 0.0f;       // 图标色：0 = neutral-900，1 = 填充上的文字色（150 ms）
     float shimmer_t_ = 0.0f, spin_angle_ = 0.0f, hint_t_ = 0.0f, reset_t_ = -1.0f;
+    bool wave_ = true;
+    float ripple_ = -1.0f;       // 成功时的四色涟漪 0..1（< 0 = 没在放）
     float status_t_ = 1.0f;      // 状态文字的 glass-in（0.38 s）
     std::wstring status_shown_;
     TextRun label_run_, status_run_;

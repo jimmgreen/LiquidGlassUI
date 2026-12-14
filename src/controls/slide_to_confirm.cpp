@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "lg/Type.h"
 #include "lg/SlideToConfirm.h"
+#include "crest.h"
 #include "lg/Core.h"
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,9 @@ constexpr float kSquashRate = 1.15f, kSquash = 0.2f, kSquashTall = 0.6f;
 constexpr float kFillBulge = 0.8f, kFillShown = 6.0f;
 constexpr float kHoldSeconds = 0.9f, kHintEvery = 4.2f;
 constexpr float kShimmerSeconds = 2.0f, kShimmerSpread = 2.0f, kShimmerReach = 0.75f;
+constexpr float kRippleTime = 0.9f;     // 成功涟漪一遍（s）
+constexpr float kRippleReach = 22.0f;   // 涟漪荡出的距离（DIP；起点在滑钮外 5，外缘不超出脏区外扩 32）
+constexpr float kRippleFrom = 5.0f;     // 彩带离滑钮边留的缝：滑钮自己的投影在这一圈里，彩带压上去会读成一道黑边
 constexpr float kSpinAt = 0.6f;
 constexpr kit::SpringParam kSpin{18.0f, 1.0f}, kDissolve{40.0f, 1.0f}, kMorph{20.0f, 1.0f}, kSwapSpring{30.0f, 1.0f};
 constexpr float kSwapScale = 0.25f;
@@ -181,6 +185,13 @@ void SlideToConfirm::Commit() {
     if (pressed_) EndPress();
 }
 
+bool SlideToConfirm::AutomationSetRange(double value) {
+    if (!Usable() || value < 100.0) return false;
+    Commit();
+    Animate();
+    return true;
+}
+
 void SlideToConfirm::Run() {
     touched_ = true;
     failed_ = false;
@@ -291,6 +302,11 @@ bool SlideToConfirm::TickMotion(float dt) {
         pop_y_.v += kPopKickY;
         const float side = d;
         Flash({0.0f, 0.0f}, {g0.cx - side * 0.5f, g0.cy - side * 0.5f, side, side}, true);   // 像按钮被按下那样亮一下
+        if (wave_) ripple_ = 0.0f;   // 四色涟漪从滑钮荡开
+    }
+    if (ripple_ >= 0.0f) {
+        ripple_ = still ? -1.0f : ripple_ + dt / kRippleTime;
+        if (ripple_ >= 1.0f) ripple_ = -1.0f;
     }
     greeted_ = confirmed;
     const float spin_goal = state_ == State::Pending && collapse_.x > kSpinAt ? 1.0f : 0.0f;
@@ -352,7 +368,7 @@ bool SlideToConfirm::TickMotion(float dt) {
         marking = true;
     }
     const bool base = GlassOf::TickMotion(dt);
-    return base || moving || closing || marking || freed || shimmering || hinting || input_ == Input::Hold;
+    return base || moving || closing || marking || freed || shimmering || hinting || input_ == Input::Hold || ripple_ >= 0.0f;
 }
 
 // ---- 指针 ----
@@ -591,6 +607,29 @@ void SlideToConfirm::Paint(lg::Painter& painter, const lg::Theme& theme, bool pr
                 label_run_.Draw(painter, lo, cc, back_c);
                 painter.PopRoundedClip();
             }
+        }
+    }
+
+    // 4½. 成功的四色涟漪：四圈从滑钮边荡开（pale 领头在最外，deep 在最里），越远越淡，压在滑钮玻璃下面。
+    if (!prepare && ripple_ >= 0.0f) {
+        const crest::Palette pal = crest::From(back_c);
+        const lg::Color tones[4] = {pal.pale, pal.light, pal.vivid, pal.deep};
+        const float e = 1.0f - std::pow(1.0f - ripple_, 3.0f);   // 荡出去：先快后慢
+        const float fade = std::pow(1.0f - ripple_, 1.4f);
+        const float base_r = g.d * 0.5f + kRippleFrom;
+        // 深色主题：先铺一层填充色的柔光，彩带才是亮起来的光，而不是一圈灰环（也盖住滑钮自己的投影）。
+        if (dark) {
+            const float gr = base_r + kRippleReach * e * 0.6f;
+            painter.DrawGlow(CenterRect(g.cx, g.cy, gr, gr), gr, Alpha(pal.vivid, 0.38f * fade), 0.8f);
+        }
+        // 四圈首尾相接成一条彩带（每圈宽 = 圈距），不是四根细线；荡出去时彩带从窄展开。
+        const float gap = 5.5f * (0.45f + 0.55f * e);
+        for (int k = 0; k < 4; ++k) {
+            const float rk = base_r + kRippleReach * e - (static_cast<float>(k) + 0.5f) * gap;
+            if (rk - gap * 0.5f < base_r) continue;
+            // 深色主题里 deep 圈读成一道阴影，压淡；浅色主题它是彩带的底。
+            const float a = (k == 0 ? (dark ? 0.30f : 0.45f) : k == 3 ? (dark ? 0.16f : 0.50f) : (dark ? 0.80f : 0.62f)) * fade;
+            painter.StrokeRoundedRect(CenterRect(g.cx, g.cy, rk, rk), rk, Alpha(tones[k], a), gap + 0.6f);
         }
     }
 

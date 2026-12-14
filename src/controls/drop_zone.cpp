@@ -5,6 +5,7 @@
 #include "lg/GlassPaint.h"
 #include "lg/Material.h"
 #include "lg/runtime/Dialogs.h"
+#include "crest.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -22,6 +23,8 @@ constexpr float kSurgeLevel = 1.08f;      // 放下时涌满
 constexpr float kHold = 1.6f;             // 成功态停留
 constexpr float kBad = 1.1f;              // 拒收态停留
 constexpr float kSurge = 0.22f;
+constexpr float kCrestTime = 0.8f;        // 四色浪一遍（s）：要赶在液体退下去（约 0.5 s）之前翻到最高
+constexpr float kCrestGap = 13.0f;        // 相邻两层浪面的间距（DIP）
 constexpr kit::SpringParam kRise{9.0f, 0.62f};
 constexpr kit::SpringParam kDrain{6.0f, 0.92f};
 constexpr kit::SpringParam kLift{14.0f, 0.58f};
@@ -175,6 +178,7 @@ void DropZone::Deliver(std::vector<std::wstring> paths) {
     hold_ = kHold;
     skipped_ = static_cast<int>(paths.size() - ok.size());
     surge_ = kSurge;
+    crest_ = wave_ && MotionScale() > 0.0f ? 0.0f : -1.0f;
     result_ = ok.size() == 1 ? FileName(ok.front()) : std::to_wstring(ok.size()) + L" files added";
     if (result_.size() > 42) result_ = result_.substr(0, 26) + L"\u2026" + result_.substr(result_.size() - 14);   // 长文件名截中间
     Animate();
@@ -256,7 +260,13 @@ bool DropZone::TickMotion(float dt) {
         done_.Snap(0.0f);
         shake_.Snap(0.0f);
         hold_ = bad_ = surge_ = 0.0f;
+        crest_ = -1.0f;
         return moving;
+    }
+    if (crest_ >= 0.0f) {
+        crest_ += dt / kCrestTime;
+        if (crest_ >= 1.0f) crest_ = -1.0f;
+        moving = true;
     }
     if (hold_ > 0.0f) { hold_ = std::max(0.0f, hold_ - dt); moving = true; }
     if (bad_ > 0.0f) { bad_ = std::max(0.0f, bad_ - dt); moving = true; }
@@ -361,6 +371,29 @@ void DropZone::Draw(lg::Painter& painter, const lg::Theme& theme) {
         const float deep = dark ? 0.30f : 0.26f;
         painter.FillPolygonLinear(pts, kN + 3, Fade(liquid, deep * alpha), Fade(liquid, 0.08f * alpha), surface - amp,
                                   r.Bottom());
+        // 收下文件：液面下叠四层错相的浪（pale 在最上、deep 压底），每层自上往下淡掉；
+        // 强度随浪翻上来再落回去（快起慢收的包络），四层一起就是一道彩色的浪。
+        if (crest_ >= 0.0f) {
+            const crest::Palette pal = crest::From(accent);
+            const lg::Color tones[4] = {pal.pale, pal.light, pal.vivid, pal.deep};
+            const float env = std::sin(kPi * std::pow(crest_, 0.6f));   // 快起慢收：约 0.25 s 到顶
+            for (int k = 0; k < 4; ++k) {
+                const float top = surface + kCrestGap * static_cast<float>(k) * (0.6f + 0.4f * env);
+                const float ph = phase_ * (1.0f + 0.18f * k) + 0.9f * k;
+                const float ak = amp * (1.0f + 0.35f * k) + 1.2f * env;
+                lg::Point layer[kN + 3];
+                for (int i = 0; i <= kN; ++i) {
+                    const float x = pts[i].x;
+                    const float u = (x - r.x) / 160.0f * 2.0f * kPi;
+                    layer[i] = {x, top + ak * (std::sin(u + ph) * 0.7f + std::sin(u * 1.9f - ph * 1.3f) * 0.3f)};
+                }
+                layer[kN + 1] = pts[kN + 1];
+                layer[kN + 2] = pts[kN + 2];
+                const float a = (k == 0 ? 0.50f : 0.36f) * env * alpha;
+                painter.FillPolygonLinear(layer, kN + 3, Fade(tones[k], a), Fade(tones[k], 0.0f),
+                                          top - ak, top + kCrestGap * 3.0f + r.h * 0.35f);
+            }
+        }
         const lg::Color shine = dark ? Mix(liquid, lg::Color{1, 1, 1, 1}, 0.55f) : lg::Color{1, 1, 1, 1};
         painter.StrokeOpenPolyline(pts, kN + 1, Fade(shine, (dark ? 0.55f : 0.85f) * alpha), 1.3f);
         painter.PopRoundedClip();

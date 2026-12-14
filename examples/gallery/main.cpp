@@ -1635,7 +1635,7 @@ void PageChart(lg::Window&, lg::Column& page) {
 void PageSlide(lg::Window& w, lg::Column& page) {
     using namespace lg;
     {
-        auto& stage = Ex(page, L"Compact", L"Drag to the end: Sending, then Sent; it opens again after 2.6 s.").Add<Column>();
+        auto& stage = Ex(page, L"Compact", L"Drag to the end: Sending, then Sent with a ring of colour rippling out; it opens again after 2.6 s.").Add<Column>();
         stage.AlignMain(MainAlign::Center).AlignCross(CrossAlign::Center).MinSize(Size{576.0f, 220.0f});
         lg::Window* wp = &w;
         stage.Add<lg::SlideToConfirm>(L"Send")
@@ -1947,7 +1947,7 @@ void PageDropZone(lg::Window&, lg::Column& page) {
     using namespace lg;
     // DropZone：浅凹的玻璃盆；拖进来时液体从盆底涌上来，放下时涌满再退，珠子凝成对勾。
     {
-        auto& f = Ex(page, L"Upload", L"Drag files in from Explorer, or click the box to browse. Only PDF, PNG and JPG are taken; try a .txt.").Add<Column>();
+        auto& f = Ex(page, L"Upload", L"Drag files in from Explorer, or click the box to browse. Only PDF, PNG and JPG are taken; try a .txt. Taking files sends a wave of colour up the box.").Add<Column>();
         f.Spacing(14.0f).AlignCross(CrossAlign::Center);
         auto& zone = f.Add<lg::DropZone>();
         zone.Accept(L"pdf, png, jpg").Width(520.0f).Height(220.0f);
@@ -1963,6 +1963,9 @@ void PageDropZone(lg::Window&, lg::Column& page) {
             sp->SetText(s);
         });
         zone.OnReject([](const std::vector<std::wstring>&) { GalleryToast(L"Only PDF, PNG or JPG"); });
+        // 不拖文件也能看：直接交一个假路径给拖放区（与松手同一条路径）
+        lg::DropZone* zp = &zone;
+        f.Add<lg::Button>(L"Simulate a drop", lg::GlassSize::Small).OnClick([zp]() { zp->Deliver({L"C:\\Docs\\Quarterly report.pdf"}); });
     }
     {
         auto& row = Ex(page, L"Compact", L"Shorter boxes with their own colour; the avatar box takes one image at a time.").Add<Row>();

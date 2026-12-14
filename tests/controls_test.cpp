@@ -549,6 +549,68 @@ static void TestCompleteWave() {
     const int plain_top = settle();
     std::printf("  rating frames: wave %d, plain %d\n", top, plain_top);
     CHECK(top > plain_top + 10);
+    // 滑动确认：End 一下确认，没有 OnConfirm 直接成功 → 放一圈涟漪，放完静止；关掉不放。
+    auto& sc = col.Add<lg::SlideToConfirm>(L"Send");
+    tree.Layout();
+    settle();
+    CHECK(!sc.Waving());
+    sc.Focus();
+    CHECK(tree.KeyDown(0x23));
+    bool rippled = false;
+    for (int n = 0; n < 300 && tree.Animating(); ++n) {
+        tree.Tick(1.0f / 60.0f);
+        rippled = rippled || sc.Waving();
+    }
+    CHECK(rippled && !sc.Waving());
+    settle();
+    CHECK(!tree.Animating());
+    auto& sc2 = col.Add<lg::SlideToConfirm>(L"Send");
+    sc2.CompleteWave(false);
+    tree.Layout();
+    settle();
+    sc2.Focus();
+    CHECK(tree.KeyDown(0x23));
+    bool rippled2 = false;
+    for (int n = 0; n < 300 && tree.Animating(); ++n) {
+        tree.Tick(1.0f / 60.0f);
+        rippled2 = rippled2 || sc2.Waving();
+    }
+    CHECK(!rippled2);
+    // UIA 设到 100 也确认（设不满不算）；确认中再设无效。
+    auto& sc3 = col.Add<lg::SlideToConfirm>(L"Send");
+    tree.Layout();
+    settle();
+    rt::Control& sc3c = sc3;   // 自动化接口在基类公开
+    CHECK(!sc3c.AutomationSetRange(60.0) && sc3c.AutomationSetRange(100.0) && !sc3c.AutomationSetRange(100.0));
+    settle();
+    CHECK(sc3.CurrentState() == lg::SlideToConfirm::State::Success && sc3c.AutomationRangeValue() == 100.0);
+    // 拖放区：收下文件放一遍四色浪（约 0.8 s 内收住）；拒收、关掉、减少动态都不放。
+    auto& dz = col.Add<lg::DropZone>();
+    dz.Accept(L"pdf");
+    tree.Layout();
+    settle();
+    dz.Deliver({L"a.txt"});
+    CHECK(!dz.Waving());
+    settle();
+    dz.Deliver({L"a.pdf"});
+    CHECK(dz.Waving());
+    int ticks = 0;
+    while (dz.Waving() && ticks < 200) {
+        tree.Tick(1.0f / 60.0f);
+        ++ticks;
+    }
+    CHECK(!dz.Waving() && ticks >= 44 && ticks <= 52);
+    settle();
+    CHECK(!tree.Animating());
+    dz.CompleteWave(false).Deliver({L"b.pdf"});
+    CHECK(!dz.Waving());
+    settle();
+    dz.CompleteWave(true);
+    rt::Theme still = tree.GetTheme();
+    still.motion_scale = 0.0f;
+    tree.SetTheme(still);
+    dz.Deliver({L"c.pdf"});
+    CHECK(!dz.Waving());
 }
 
 static void TestDatePicker() {
