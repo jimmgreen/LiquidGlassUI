@@ -899,14 +899,17 @@ void HostState::DrawSpill(ID2D1DeviceContext2* context, const D2D1_RECT_F& px, f
             if (k.key == key) stops = k.stops.Get();
         if (!stops) {
             if (spill_stops.size() >= 24) spill_stops.clear();
-            const D2D1_COLOR_F c0 = D2D1::ColorF(e.color.r, e.color.g, e.color.b, 1.0f);
-            const D2D1_GRADIENT_STOP gs[4] = {{0.0f, c0},
-                                              {0.40f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.62f)},
-                                              {0.75f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.18f)},
-                                              {1.0f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.0f)}};
+            // 径向衰减按平滑曲线取 9 个色标（(1-t²)² 再收尾），折线色标在放大后会看出一圈圈的阶。
+            constexpr int kStops = 9;
+            D2D1_GRADIENT_STOP gs[kStops];
+            for (int i = 0; i < kStops; ++i) {
+                const float t = static_cast<float>(i) / (kStops - 1);
+                const float q = 1.0f - t * t;
+                gs[i] = {t, D2D1::ColorF(e.color.r, e.color.g, e.color.b, q * q)};
+            }
             SpillStops k;
             k.key = key;
-            if (FAILED(context->CreateGradientStopCollection(gs, 4, &k.stops))) return;
+            if (FAILED(context->CreateGradientStopCollection(gs, kStops, &k.stops))) return;
             stops = k.stops.Get();
             spill_stops.push_back(std::move(k));
         }
@@ -915,15 +918,30 @@ void HostState::DrawSpill(ID2D1DeviceContext2* context, const D2D1_RECT_F& px, f
                 D2D1::RadialGradientBrushProperties(D2D1::Point2F(ex, ey), D2D1::Point2F(0.0f, 0.0f), rr, rr), stops,
                 &brush)))
             return;
-        // 沿圆角边缘的一圈：外沿一道清楚的色边，往里几层越来越淡（像玻璃厚边把邻色折进来）。
-        struct Band {
-            float w, a;
+        // 沿圆角边缘的一圈：外沿一道清楚的色边，往里平滑淡出（像玻璃厚边把邻色折进来）。
+        // 目标浓度 T(x)（x = 离外沿的距离，DIP）：一道锐边 + 一段长尾，尾巴末端平滑收到 0。
+        // 用一组从外沿起、每层宽一个像素左右的叠套描边逼近：第 k 层盖住 [0, W_k]，
+        // 叠在一起后 [W_(k-1), W_k) 处的浓度 = 1 - Π_(j≥k)(1 - o_j)，反解出每层的不透明度 o_k。
+        // 以前是 4 道宽窄不一的描边，层与层之间的落差放大后就是一圈圈色阶。
+        auto target = [](float x) {
+            const float v = std::min(0.97f, 0.6f * std::exp(-x / 1.3f) + 0.45f * std::exp(-x / 4.2f));
+            const float u = std::clamp((x - 7.0f) / 5.0f, 0.0f, 1.0f);
+            return v * (1.0f - u * u * (3.0f - 2.0f * u));
         };
-        static constexpr Band kBands[] = {{1.4f, 0.95f}, {3.4f, 0.40f}, {6.5f, 0.16f}, {11.0f, 0.06f}};
-        for (const Band& b : kBands) {
-            const float bw = b.w * s, in = bw * 0.5f;
-            if (bw >= mind * 0.5f) break;
-            brush->SetOpacity(std::min(1.0f, a * b.a));
+        constexpr float kReachDip = 12.0f;
+        const float step = std::max(0.75f, std::min(1.0f, s)) / s;   // 每层约一个像素（DIP）
+        const int layers = std::min(32, static_cast<int>(std::ceil(kReachDip / step)));
+        float keep = 1.0f;   // Π_(j>k)(1 - o_j)：从最里层往外累
+        for (int k = layers; k >= 1; --k) {
+            const float w_dip = k * step;
+            const float bw = w_dip * s, in = bw * 0.5f;
+            if (bw >= mind * 0.5f) continue;   // 小玻璃：比半宽还宽的层不画
+            const float tk = std::min(0.999f, a * target((k - 0.5f) * step));
+            // (1 - o_k) = (1 - T_k) / Π_(j>k)(1 - o_j)
+            const float o = std::clamp(1.0f - (1.0f - tk) / std::max(1e-4f, keep), 0.0f, 1.0f);
+            keep *= (1.0f - o);
+            if (o < 0.002f) continue;
+            brush->SetOpacity(o);
             const float rad = std::max(0.0f, radius - in);
             context->DrawRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(px.left + in, px.top + in, px.right - in, px.bottom - in), rad, rad),
