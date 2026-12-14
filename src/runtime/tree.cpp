@@ -20,6 +20,7 @@ Tree::~Tree() {
     if (root_borrowed_) (void)root_.release();
     hovered_ = captured_ = focused_ = focus_restore_ = nullptr;
     animating_.clear();
+    parked_.clear();
 }
 
 void Tree::SetRoot(std::unique_ptr<Control> root) {
@@ -90,6 +91,9 @@ std::vector<Rect> Tree::TakeDirty() {
 }
 
 void Tree::HostInvalidate(const Rect& dirty) {
+    // 有东西要重画时（显示一棵子树必然伴随重画），把已重新可见的暂停动画放回去；
+    // 仍隐藏的继续停着——别处每帧重画也不会把它们拖回来空转。
+    if (!parked_.empty()) ResumeShown();
     if (full_dirty_) return;
     if (dirty.IsEmpty()) {
         full_dirty_ = true;
@@ -126,6 +130,20 @@ void Tree::HostAnimate(Control* control) {
     animating_.push_back(control);
 }
 
+bool Tree::Shown(const Control* c) noexcept {
+    for (const Control* n = c; n; n = n->parent_)
+        if (!n->visible_) return false;
+    return true;
+}
+
+void Tree::ResumeShown() {
+    std::erase_if(parked_, [&](Control* c) {
+        if (!Shown(c)) return false;
+        animating_.push_back(c);   // anim_listed_ 一直为 true，不会重复登记
+        return true;
+    });
+}
+
 bool Tree::Tick(float dt) {
     // 回调里可能登记新控件或删控件：按快照推进，弱引用防悬垂。
     std::vector<Control*> batch;
@@ -136,6 +154,10 @@ bool Tree::Tick(float dt) {
     for (size_t i = 0; i < batch.size(); ++i) {
         Control* c = live[i]->Get();
         if (!c) continue;
+        if (!Shown(c)) {
+            parked_.push_back(c);   // 仍算“已登记”：期间的 Animate() 不重复登记
+            continue;
+        }
         c->anim_listed_ = false;
         if (c->OnAnimate(dt) && live[i]->Get() && !c->anim_listed_) {
             c->anim_listed_ = true;
@@ -189,6 +211,11 @@ void Tree::HostForget(Control* subtree) {
                                         return true;
                                     }),
                      animating_.end());
+    std::erase_if(parked_, [&](Control* c) {
+        if (!Within(c, subtree)) return false;
+        c->anim_listed_ = false;
+        return true;
+    });
 }
 
 // ---- 命中 ----

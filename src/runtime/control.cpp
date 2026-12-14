@@ -279,6 +279,10 @@ bool Control::AdvanceAnimation(Tween& tween, float dt) const noexcept {
 
 void Control::Invalidate() {
     if (!host_) return;
+    // 自己或祖先隐藏：画不出来，不请求重画（隐藏页上的动画不再拖着整窗出帧）。
+    // 重新显示时 Visible(true) → HostRelayout 整窗重排重画，不会漏。
+    for (const Control* c = this; c; c = c->parent_)
+        if (!c->visible_) return;
     host_->HostInvalidate(DirtyBounds());
 }
 

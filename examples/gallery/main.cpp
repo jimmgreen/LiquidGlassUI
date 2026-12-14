@@ -3412,7 +3412,8 @@ void Build(lg::Window& w, const std::wstring& image, bool motion, int optics, st
     auto& brand = side.Add<Row>();
     brand.Spacing(10.0f).AlignCross(CrossAlign::Center).Padding(24.0f, 22.0f);
     brand.Add<PageText>(L"Liquid Glass UI", 20.0f, 400, PageText::Tone::Fg, L"Cal Sans");
-    brand.Add<lg::Badge>(L"v0.3");
+    // 品牌徽章静止：它在每一页都看得见，跑马灯会让整个画廊每秒重画 55 帧、永远不空闲（徽章页照常演示流动）。
+    brand.Add<lg::Badge>(L"v0.3").Speed(0.0f);
     auto& nav_scroll = side.Add<lg::Scroll>();
     nav_scroll.Grow(1.0f);
     gal.nav_scroll = &nav_scroll;

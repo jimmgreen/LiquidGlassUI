@@ -847,6 +847,26 @@ void ClockAndDirtyTests() {
     while (tree.Tick(0.016f) && ticks < 10) ++ticks;
     Check(anim.frames == 3 && !tree.Animating() && !anim.Listed(), "OnAnimate 返回 false 后摘除");
     Check(anim.eased > 0.1f && anim.eased < 1.0f, "EaseTo 逐帧逼近");
+    // 隐藏：动画暂停不推进、不请求重画，窗口空闲；重新显示后接着走
+    {
+        auto& hidden = col2.Add<Box>("h", rt::Size{10, 10});
+        tree.Layout();
+        tree.TakeDirty();
+        hidden.frame_limit = 1000;
+        hidden.StartAnim();
+        col2.Visible(false);
+        tree.TakeDirty();
+        const int before = hidden.frames;
+        const bool idle = !tree.Tick(0.016f);
+        Check(idle && hidden.frames == before && hidden.Listed(), "隐藏子树：动画暂停（窗口空闲，仍算已登记）");
+        hidden.Poke();
+        Check(!tree.HasDirty(), "隐藏子树：Invalidate 不请求重画");
+        col2.Visible(true);
+        tree.Tick(0.016f);
+        Check(hidden.frames == before + 1 && tree.Animating(), "重新显示：动画接着推进");
+        hidden.frame_limit = hidden.frames;
+        tree.Tick(0.016f);
+    }
     rt::Theme still = tree.GetTheme();
     still.motion_scale = 0.0f;
     tree.SetTheme(still);

@@ -144,6 +144,10 @@ private:
     bool full_dirty_ = true;
     std::vector<Rect> dirty_;
     std::vector<Control*> animating_;
+    // 隐藏（自己或祖先 Visible(false)）时暂停的动画：不推进、不出帧；下次重排（显示时必有）放回。
+    std::vector<Control*> parked_;
+    static bool Shown(const Control* c) noexcept;   // 自己和所有祖先都可见
+    void ResumeShown();
     Control* hovered_ = nullptr;
     std::vector<Control*> spot_;   // 指针此刻所在的聚光控件（target 及其祖先里开了 Spotlight 的）
     void UpdateSpotlight(Control* target, Point p, bool inside);
