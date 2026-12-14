@@ -665,6 +665,40 @@ static void TestFlyout() {
     CHECK(!f.IsOpen() && closed == 4);
 }
 
+static void TestDropZone() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({800, 600});
+    // 拖放区：按扩展名过滤（不分大小写）；不合格也接下拖动并显示拒收，松手触发 OnReject；Multiple(false) 只收一个。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& dz = host.Add<lg::DropZone>();
+    std::vector<std::wstring> got;
+    int drops = 0, rejects = 0;
+    dz.Accept(L"pdf, .PNG").Width(400.0f);
+    dz.OnDrop([&](const std::vector<std::wstring>& p) { got = p; ++drops; });
+    dz.OnReject([&](const std::vector<std::wstring>&) { ++rejects; });
+    tree.Layout();
+    const Rect b = dz.AbsoluteBounds();
+    const Point mid{b.x + b.w * 0.5f, b.y + b.h * 0.5f};
+    CHECK(b.w > 0.0f && b.h == 200.0f);   // 宽由宿主排布决定
+    CHECK(dz.Accepts(L"C:\\a\\x.Pdf") && dz.Accepts(L"y.png") && !dz.Accepts(L"z.txt") && !dz.Accepts(L"noext"));
+    const std::vector<std::wstring> mixed{L"C:\\a\\x.PDF", L"C:\\b.txt"};
+    CHECK(tree.FileDragOver(mid, mixed) && dz.DragOver() && !dz.DragRejected());
+    CHECK(tree.FileDrop(mid, mixed) && !dz.DragOver() && drops == 1 && got.size() == 1 && got[0] == L"C:\\a\\x.PDF");
+    const std::vector<std::wstring> bad{L"notes.txt"};
+    CHECK(tree.FileDragOver(mid, bad) && dz.DragRejected());
+    CHECK(tree.FileDrop(mid, bad) && rejects == 1 && drops == 1);
+    CHECK(tree.FileDragOver(mid, mixed) && dz.DragOver());
+    tree.FileDragLeave();
+    CHECK(!dz.DragOver() && drops == 1);
+    dz.Multiple(false);
+    dz.Deliver({L"a.png", L"b.png"});
+    CHECK(drops == 2 && got.size() == 1 && got[0] == L"a.png");
+    dz.Accept(L"");
+    dz.Deliver({L"c.bin"});
+    CHECK(drops == 3 && got[0] == L"c.bin");
+}
+
 static void TestAutoSuggest() {
     using namespace lg;
     rt::Tree tree;
@@ -921,6 +955,8 @@ int main() {
     TestKbd();
     std::puts("Flyout");
     TestFlyout();
+    std::puts("DropZone");
+    TestDropZone();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

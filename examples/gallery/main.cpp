@@ -1934,6 +1934,37 @@ void PagePopover(lg::Window& w, lg::Column& page) {
     }
 }
 
+void PageDropZone(lg::Window&, lg::Column& page) {
+    using namespace lg;
+    // DropZone：浅凹的玻璃盆；拖进来时液体从盆底涌上来，放下时涌满再退，珠子凝成对勾。
+    {
+        auto& f = Ex(page, L"Upload", L"Drag files in from Explorer, or click the box to browse. Only PDF, PNG and JPG are taken; try a .txt.").Add<Column>();
+        f.Spacing(14.0f).AlignCross(CrossAlign::Center);
+        auto& zone = f.Add<lg::DropZone>();
+        zone.Accept(L"pdf, png, jpg").Width(520.0f).Height(220.0f);
+        auto& status = f.Add<LiveText>(520.0f);
+        status.SetText(L"No files yet");
+        LiveText* sp = &status;
+        zone.OnDrop([sp](const std::vector<std::wstring>& paths) {
+            std::wstring s = L"Added: ";
+            for (size_t i = 0; i < paths.size(); ++i) {
+                const size_t k = paths[i].find_last_of(L"\\/");
+                s += (i ? L", " : L"") + (k == std::wstring::npos ? paths[i] : paths[i].substr(k + 1));
+            }
+            sp->SetText(s);
+        });
+        zone.OnReject([](const std::vector<std::wstring>&) { GalleryToast(L"Only PDF, PNG or JPG"); });
+    }
+    {
+        auto& row = Ex(page, L"Compact", L"Shorter boxes with their own colour; the avatar box takes one image at a time.").Add<Row>();
+        row.Spacing(24.0f).AlignCross(CrossAlign::Center);
+        row.Add<lg::DropZone>().Title(L"Avatar").Accept(L"png, jpg").Multiple(false).Width(280.0f).Height(150.0f)
+            .AccentColor(Color::Hex(0x7C3AED)).OnDrop([](const std::vector<std::wstring>&) { GalleryToast(L"Avatar updated"); });
+        row.Add<lg::DropZone>().Title(L"Import CSV").Accept(L"csv").Width(280.0f).Height(150.0f)
+            .AccentColor(Color::Hex(0x059669)).OnDrop([](const std::vector<std::wstring>&) { GalleryToast(L"Rows imported"); });
+    }
+}
+
 void PageKbd(lg::Window& w, lg::Column& page) {
     using namespace lg;
     // Kbd：一排立起来的小玻璃键；按下绑定的快捷键时，键帽按先后顺序依次沉下去再弹起。
@@ -3314,6 +3345,7 @@ const PageSpec kPages[] = {
     {nullptr, L"calendar", L"Calendar", L"A month on frosted glass; the chosen day is a drop that flows.", PageCalendar},
     {nullptr, L"date-picker", L"Date Picker", L"A field that pours out a month on frosted glass.", PageDatePicker},
     {nullptr, L"color-picker", L"Color Picker", L"A tinted bead; the panel flows out of it and back.", PageColorPicker},
+    {nullptr, L"drop-zone", L"Drop Zone", L"A shallow basin of glass; files dropped in fill it with liquid.", PageDropZone},
     {nullptr, L"teaching-tip", L"Teaching Tip", L"A bead condenses by a control and a pane of advice flows out of it.", PageTeachingTip},
     {L"Navigation", L"navigation-view", L"Navigation View", L"A pane of glass for the places in an app; the selection flows down its edge.", PageNavigationView},
     {nullptr, L"tabs", L"Tabs", L"A glass lens that slides between options.", PageTabs},

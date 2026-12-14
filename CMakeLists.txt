@@ -159,6 +159,7 @@ add_library(liquidglass STATIC
     src/controls/chart.cpp
     src/controls/kbd.cpp
     src/controls/flyout.cpp
+    src/controls/drop_zone.cpp
     src/controls/avatar.cpp
     src/controls/chip.cpp
     src/controls/color_picker.cpp

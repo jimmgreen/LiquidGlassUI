@@ -59,6 +59,7 @@
 #include "Chart.h"
 #include "Kbd.h"
 #include "Flyout.h"
+#include "DropZone.h"
 #include "Avatar.h"
 #include "Chip.h"
 #include "ColorPicker.h"
