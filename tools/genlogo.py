@@ -1,284 +1,236 @@
-"""LiquidGlassUI 标志生成器（冰川 · 等高线）。
-输出 docs/logo.svg（大图）与 docs/logo-small.svg（16–32 px 用）。
-依赖 numpy / scipy / scikit-image / Pillow（--preview 另需 cairosvg）；只在改标志时运行，不参与构建。
-用法：python tools/genlogo.py [输出目录] [--small] [--preview]
+"""LiquidGlassUI 标志生成器 v5（冰川 · 等高线）—— 纯 numpy 光线追迹，只在改标志时运行，不参与构建。
+依赖 numpy / scipy / Pillow。
+用法：python tools/genlogo.py [仓库根目录]
+输出：docs/logo.svg（512 px 内嵌 PNG）、docs/logo-small.svg（小尺寸版）、examples/gallery/resources/app.ico（16–256）。
 
-做法：
-  · 背景是矢量：近白的冰蓝渐变 + 一组发丝细的等高线（给玻璃“读数”）。
-  · 液滴 = 两颗 metaball 融合；有符号距离 → 圆弧倒角高度场 → 法线。
-  · 折射：边缘向外取样（把外面的等高线拉进边缘，只压缩不折叠）→ 位移图 PNG，
-    SVG feDisplacementMap 对背景取样；R / G / B 用不同强度各取一次再合成 = 色散。
-  · 光照：菲涅尔反射 + 镜面高光 + 体内焦散 + 暗边带 + 贴边亮线，拆成 乘 M / 加 A 两张图，
-    在线性光空间里做 结果 = 折射 × M + A。
-  · 方块：上亮下暗的内边 + 极细颗粒（feTurbulence）。
+同一个场景、同一组物理量算出：
+  · 折射：视线在液滴顶面按斯涅尔定律折进玻璃，落到底下的纸面上取样（凸面 → 自然放大，边缘弯折）。
+  · 色散：R / G / B 各用一个折射率（1.44 / 1.50 / 1.59），三次取样各取一个通道 → 等高线与焦散分出彩边。
+  · 光感：左上一盏主光。纸面上的影子 = 光线被液滴挡住的地方；穿过液滴的光按同一套折射落到纸上
+          （逐像素“撒光子”，三个通道各撒一次）→ 影子里聚出带彩边的焦散。
+          玻璃表面：菲涅尔反射一个上亮下暗的环境（左上一块柔光窗 + 一颗锐利高光），右下内壁一弯焦散月牙，
+          受光侧贴边一道棱镜彩边，背光侧一道细亮线。
+  · 小尺寸版（16–48 px）：等高线少而粗、底色深一档、玻璃边更宽，缩到 16 px 仍认得出液滴。
 """
-import base64, io, math
+import base64, io, math, os, struct, sys
 import numpy as np
 from scipy import ndimage as ndi
 from PIL import Image
 
-SS = 2
-N = 512 * SS
-ys, xs = (np.mgrid[0:N, 0:N].astype(np.float32) + 0.5) / SS
-
-
-def hexc(h): return np.array([int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)], np.float32)
 def s2l(c): c = np.asarray(c, np.float32); return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 def l2s(c): c = np.clip(c, 0, 1); return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+def hexc(h): return s2l(np.array([int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)], np.float32))
+def nrm(v): v = np.array(v, np.float32); return v / np.linalg.norm(v)
 
 
-def smooth_path(pts):
-    n = len(pts); out = ['M%.1f %.1f' % pts[0]]
-    for i in range(n):
-        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
-        c1 = (p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6)
-        c2 = (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6)
-        out.append('C%.1f %.1f %.1f %.1f %.1f %.1f' % (c1 + c2 + p2))
-    return ''.join(out) + 'Z'
+ASPECT = 0.50
 
 
-def squircle_d(cx=256, cy=256, half=232, n=5.0, steps=96):
-    pts = []
-    for i in range(steps):
-        t = 2 * math.pi * i / steps; c, s = math.cos(t), math.sin(t)
-        pts.append((cx + half * math.copysign(abs(c) ** (2 / n), c), cy + half * math.copysign(abs(s) ** (2 / n), s)))
-    return smooth_path(pts)
+def render(SS=3, small=False):
+    N = 512 * SS
+    ys, xs = (np.mgrid[0:N, 0:N].astype(np.float32) + 0.5) / SS          # 标志坐标 0..512
+    px = 1.0 / SS
 
-
-TILE_D = squircle_d()
-
-
-# ---------- 常用形状 ----------
-def metaball(C, K=1.7):
-    T = (1 - 1 / K ** 2) ** 2
-    return lambda x, y: sum(np.clip(1 - ((x - cx) ** 2 + (y - cy) ** 2) / (r * K) ** 2, 0, None) ** 2 for (cx, cy), r in C) - T
-
-
-def circle(cx, cy, r): return lambda x, y: r - np.sqrt((x - cx) ** 2 + (y - cy) ** 2)
-
-
-def capsule(x0, x1, cy, r, angle=0.0):
-    ca, sa = math.cos(angle), math.sin(angle); mx = (x0 + x1) / 2
-    def f(x, y):
-        u = (x - mx) * ca + (y - cy) * sa; v = -(x - mx) * sa + (y - cy) * ca
-        hx = (x1 - x0) / 2
-        return r - np.sqrt(np.maximum(np.abs(u) - hx, 0) ** 2 + v ** 2)
-    return f
-
-
-def shape_path(f):
-    from skimage import measure
-    g = np.mgrid[0:512:0.5, 0:512:0.5]
-    c = max(measure.find_contours(f(g[1], g[0]), 0.0), key=len)
-    pts = [(x * 0.5, y * 0.5) for y, x in c][::max(1, len(c) // 160)]
-    return smooth_path(pts[:-1] if pts[0] == pts[-1] else pts)
-
-
-# ---------- 玻璃 ----------
-DEF_LIGHT = dict(env_top='#eaf8ff', env_bot='#080d33', env_k=0.45, tint=(0.97, 1.0, 1.05), back='#ffd6f6', back_k=0.9,
-                 cres='#c9f7ff', cres_k=0.55, band_k=0.38, rim_k=1.6, rim_w=1.8, spec_k=2.2, spec2='#ffc6f0', spec2_k=0.55,
-                 edge_lo=0.55, lift=0.0)
-
-
-def glass(f, ref=30.0, br=44.0, bevel=62.0, height=58.0, mag=0.0, disp=(1.0, 1.13, 1.27), **light):
-    P = dict(DEF_LIGHT); P.update(light)
-    inside = f(xs, ys) > 0; mask_f = inside.astype(np.float32)
-    DS = 4
-    gys, gxs = (np.mgrid[0:512 * DS, 0:512 * DS].astype(np.float32) + 0.5) / DS
-    hi = f(gxs, gys) > 0
-    sd = (ndi.distance_transform_edt(hi) - ndi.distance_transform_edt(~hi)) / DS
-    sd = ndi.gaussian_filter(sd, 0.8 * DS).reshape(N, DS // SS, N, DS // SS).mean(axis=(1, 3))
-    del gys, gxs, hi
-    d = np.clip(sd, 0, None) * inside
-    d_s = ndi.gaussian_filter(d, 5 * SS) * inside
-    d_s = np.maximum(np.minimum(d, 3.0), np.where(d > 3.0, d_s, d))
-    s = np.clip(d_s / bevel, 0, 1)
-    h = height * np.sqrt(1 - (1 - s) ** 2)
-    h = ndi.gaussian_filter(h, 1.0 * SS)
-    wb = np.clip((d - 10.0) / 14.0, 0, 1)
-    h = (1 - wb) * h + wb * ndi.gaussian_filter(h, 9 * SS)
-    gy, gx = np.gradient(h, 1.0 / SS)
-    gm = np.sqrt(gx * gx + gy * gy); fcap = np.minimum(1, 4.0 / np.maximum(gm, 1e-6)); gx *= fcap; gy *= fcap
+    # ---------------- 液滴：两颗 metaball 融合 ----------------
+    C = [((198, 306), 100), ((344, 180), 60)]; K = 1.7; T = (1 - 1 / K ** 2) ** 2
+    F = sum(np.clip(1 - ((xs - cx) ** 2 + (ys - cy) ** 2) / (r * K) ** 2, 0, None) ** 2 for (cx, cy), r in C) - T
+    inside = F > 0
+    sd = (ndi.distance_transform_edt(inside) - ndi.distance_transform_edt(~inside)) * px
+    sd = ndi.gaussian_filter(sd, 0.7 * SS)
+    cover = np.clip(sd * SS + 0.5, 0, 1)                                    # 抗锯齿的覆盖率
+    d = np.clip(sd, 0, None)
+    # 高度：直接用 metaball 场（处处光滑，颈部自然过渡）。sqrt 让边缘竖直、像一颗表面张力撑起的水滴；
+    # 每个瓣按自己的半径定高（权重 = 各自的场），大瓣、小瓣高宽比一致。
+    bumps = [np.clip(1 - ((xs - cx) ** 2 + (ys - cy) ** 2) / (r * K) ** 2, 0, None) ** 2 for (cx, cy), r in C]
+    wsum = sum(bumps) + 1e-6
+    rad = sum(b_ * r for b_, (_, r) in zip(bumps, C)) / wsum
+    Fc = float(1 - T)                                                        # 孤立一颗时中心的场值
+    h = ASPECT * rad * np.sqrt(np.clip(F, 0, None) / Fc)
+    h = ndi.gaussian_filter(h, 0.8 * SS)
+    gy, gx = np.gradient(h, px)
+    gm = np.sqrt(gx * gx + gy * gy); cap = np.minimum(1, 5.0 / np.maximum(gm, 1e-6)); gx *= cap; gy *= cap
     nz = 1 / np.sqrt(1 + gx * gx + gy * gy); nx = -gx * nz; ny = -gy * nz
-    # 折射：边缘向外取样（把外面的背景拉进边缘、只压缩不折叠），中心可选轻微放大
-    sgy, sgx = np.gradient(ndi.gaussian_filter(sd, 2.0 * SS), 1.0 / SS)
-    sl = np.sqrt(sgx * sgx + sgy * sgy) + 1e-6
-    half = ndi.maximum_filter(d, size=int(36 * SS)) * inside
-    kw = ndi.gaussian_filter(np.clip(half / br, 0.15, 1.0), 4 * SS)
-    ramp = np.clip(1 - d / (br * kw), 0, 1) ** 2 * inside
-    DX, DY = -ref * kw * ramp * sgx / sl, -ref * kw * ramp * sgy / sl
-    if mag > 0:
-        cy_, cx_ = ndi.center_of_mass(mask_f)
-        cx_, cy_ = cx_ / SS, cy_ / SS
-        w = np.clip(d / (br * 1.2), 0, 1) ** 1.5 * inside
-        DX += -mag * (xs - cx_) * w; DY += -mag * (ys - cy_) * w
-    # 光照
-    L = np.array([-0.5, -0.72, 0.48]); L /= np.linalg.norm(L)
-    Hv = L + np.array([0, 0, 1.0]); Hv /= np.linalg.norm(Hv)
-    ndh = np.clip(nx * Hv[0] + ny * Hv[1] + nz * Hv[2], 0, 1)
-    spec = ndh ** 260 * P['spec_k'] + ndh ** 30 * 0.16
-    L2 = np.array([0.55, 0.75, 0.38]); L2 /= np.linalg.norm(L2); H2 = L2 + np.array([0, 0, 1.0]); H2 /= np.linalg.norm(H2)
-    spec2 = np.clip(nx * H2[0] + ny * H2[1] + nz * H2[2], 0, 1) ** 40 * P['spec2_k']
-    fres = 0.02 + 0.98 * (1 - nz) ** 5
-    t = np.clip(0.5 - ny * 2.5, 0, 1)[..., None]; t = t * t * (3 - 2 * t)
-    env = s2l(hexc(P['env_bot'])) * (1 - t) + s2l(hexc(P['env_top'])) * t
-    sh_in = ndi.shift(mask_f, (-18 * SS, -12 * SS), order=0)
-    cres = ndi.gaussian_filter(np.clip(mask_f - sh_in, 0, 1), 7 * SS) * mask_f
-    band = np.clip((d - 2.0) / 3.0, 0, 1) * np.exp(-np.maximum(d - 5.0, 0) / 7.0) * inside
+
+    # ---------------- 纸面：冰蓝渐变 + 等高线（解析函数，折射后照样锐利） ----------------
+    if small:
+        SP, LW, LA = 52.0, 3.4, 0.34
+        bg = [hexc('#eef6fc'), hexc('#cfe3f2'), hexc('#a6c8e3')]; ink = hexc('#2c5a8a')
+    else:
+        SP, LW, LA = 30.0, 1.35, 0.28
+        bg = [hexc('#fdfeff'), hexc('#e9f2f8'), hexc('#d3e6f1')]; ink = hexc('#3f6f9f')
+
+    def albedo(x, y, scale):
+        t = np.clip(((x / 512) * 0.8 + (y / 512) * 1.0) / 1.8 * 1.0 + 0.05, 0, 1)[..., None]
+        c = np.where(t < 0.6, bg[0] + (bg[1] - bg[0]) * (t / 0.6), bg[1] + (bg[2] - bg[1]) * ((t - 0.6) / 0.4))
+        r = np.sqrt((x - 60) ** 2 + (y - 480) ** 2) - 40
+        m = np.mod(r, SP); dd = np.minimum(m, SP - m)
+        cov = np.clip(0.5 + (LW / 2 - dd) * scale, 0, 1) * (r > -LW)
+        return c * (1 - LA * cov[..., None]) + ink * (LA * cov[..., None])
+
+    # ---------------- 主光：纸面上的影子 + 焦散 ----------------
+    L = nrm([-0.46, -0.66, 0.40])
+    Lxy = math.hypot(L[0], L[1]); dl = (L[0] / Lxy, L[1] / Lxy); kz = L[2] / Lxy
+    occ = np.zeros((N, N), np.float32)
+    hmax = float(h.max())
+    for st in np.arange(0.5, hmax / kz + 2, 0.75):
+        hs = ndi.map_coordinates(h, [(ys + dl[1] * st) * SS - 0.5, (xs + dl[0] * st) * SS - 0.5], order=1, mode='constant')
+        occ = np.maximum(occ, np.clip((hs - st * kz) / 2.0, 0, 1))
+    occ = np.maximum(occ, cover)
+    occ = ndi.gaussian_filter(occ, 2.2 * SS)                                 # 半影
+
+    IOR = (1.44, 1.50, 1.59)
+    sel = sd > -1.5
+    pnx, pny, pnz = nx[sel], ny[sel], nz[sel]; ph = h[sel]; ppx, ppy = xs[sel], ys[sel]
+    vi = -L                                                                  # 光线方向（向下）
+    cosi = -(vi[0] * pnx + vi[1] * pny + vi[2] * pnz)
+    F0 = 0.04
+    fres_in = F0 + (1 - F0) * (1 - np.clip(cosi, 0, 1)) ** 5
+    wgt = np.clip(cosi, 0, None) / L[2] * (1 - fres_in) / (1 - F0)
+    caus = []
+    for ior in IOR:
+        eta = 1 / ior
+        k = 1 - eta * eta * (1 - cosi * cosi)
+        coef = eta * cosi - np.sqrt(np.clip(k, 0, None))
+        tx = eta * vi[0] + coef * pnx; ty = eta * vi[1] + coef * pny; tz = eta * vi[2] + coef * pnz
+        lx = ppx + tx / np.minimum(tz, -0.05) * -ph; ly = ppy + ty / np.minimum(tz, -0.05) * -ph
+        fx = lx * SS - 0.5; fy = ly * SS - 0.5
+        x0 = np.floor(fx).astype(np.int32); y0 = np.floor(fy).astype(np.int32); ax = fx - x0; ay = fy - y0
+        acc = np.zeros(N * N, np.float32)
+        for oy, wy in ((0, 1 - ay), (1, ay)):
+            for ox, wx in ((0, 1 - ax), (1, ax)):
+                xx = np.clip(x0 + ox, 0, N - 1); yy = np.clip(y0 + oy, 0, N - 1)
+                np.add.at(acc, yy * N + xx, wgt * wx * wy)
+        caus.append(ndi.gaussian_filter(acc.reshape(N, N), 1.8 * SS))
+    caus = np.stack(caus, -1)
+    # 只有被液滴挡住的地方才收到“穿过液滴的光”；透射光带一点玻璃的冷色
+    glass_tint = np.array([0.93, 0.98, 1.0], np.float32)
+    amb = 0.60
+    direct = (1 - occ)[..., None]
+    illum = amb + (1 - amb) * (direct + 0.9 * caus * glass_tint * occ[..., None])
+    # 接触阴影：液滴贴着纸的那一圈
+    contact = np.exp(-np.clip(-sd, 0, None) / 3.0) * (sd < 0)
+    illum = illum * (1 - 0.18 * contact[..., None])
+    over = np.clip(illum - 1, 0, None); illum = np.minimum(illum, 1) + over / (1 + over / 1.1)
+
+    def ground_at(qx, qy, scale):
+        a = albedo(qx, qy, scale)
+        il = np.stack([ndi.map_coordinates(illum[..., c], [qy * SS - 0.5, qx * SS - 0.5], order=1, mode='nearest') for c in range(3)], -1)
+        return a * il
+
+    ground = ground_at(xs, ys, SS)
+
+    # ---------------- 玻璃：视线折射 + 色散 ----------------
+    gl = np.zeros((N, N, 3), np.float32)
+    vx, vy, vz = 0.0, 0.0, -1.0
+    cosv = np.clip(nz, 0, 1)
+    fres = F0 + (1 - F0) * (1 - cosv) ** 5
+    EX = 1.0
+    sub = sd > -1.5                                                         # 含抗锯齿的半覆盖像素
+    for c, ior in enumerate(IOR):
+        eta = 1 / ior
+        k = 1 - eta * eta * (1 - cosv * cosv)
+        coef = eta * cosv - np.sqrt(np.clip(k, 0, None))
+        tx = coef * nx; ty = coef * ny; tz = -eta + coef * nz
+        qx = xs + EX * tx / np.minimum(tz, -0.05) * -h
+        qy = ys + EX * ty / np.minimum(tz, -0.05) * -h
+        qx_s, qy_s = qx[sub], qy[sub]
+        col = ground_at(qx_s, qy_s, SS)[:, c]
+        gl[..., c][sub] = col
+    # 厚处略吸收红光（冷一点、更像玻璃）
+    thick = (h / max(hmax, 1))[..., None]
+    gl = gl * np.exp(-thick * np.array([0.10, 0.04, 0.0], np.float32))
+
+    # 环境反射：上亮下暗 + 左上一块柔光窗 + 锐利主高光
+    rx, ry, rz = 2 * nz * nx, 2 * nz * ny, -1 + 2 * nz * nz                  # reflect((0,0,-1), n)
+    up = np.clip(0.5 - ry * 0.9, 0, 1); up = up * up * (3 - 2 * up)
+    env = hexc('#4a5f80')[None, None] * (1 - up[..., None]) + hexc('#ffffff')[None, None] * up[..., None]
+    W = nrm([-0.52, -0.62, 0.58])
+    win = np.clip((rx * W[0] + ry * W[1] + rz * W[2] - 0.90) / 0.05, 0, 1)
+    win = win * win * (3 - 2 * win)
+    env = env + win[..., None] * 1.3
+    Hh = nrm(L + np.array([0, 0, 1.0]))
+    ndh = np.clip(nx * Hh[0] + ny * Hh[1] + nz * Hh[2], 0, 1)
+    spec = ndh ** 420 * 3.0 + ndh ** 60 * 0.20
+    # 背面补光（右下，带一点暖粉，给玻璃体积）
+    H2 = nrm(nrm([0.6, 0.72, 0.36]) + np.array([0, 0, 1.0]))
+    spec2 = np.clip(nx * H2[0] + ny * H2[1] + nz * H2[2], 0, 1) ** 50 * 0.35
+    out_g = gl * (1 - fres[..., None]) + env * fres[..., None] + spec[..., None] + spec2[..., None] * hexc('#ffe4f1')
+
+    # 体内焦散：光从左上进、在右下内壁聚成一弯亮月牙；三个通道聚在略不同的深度 → 月牙外缘偏暖、内缘偏冷
+    cres = []
+    for c, sh in enumerate((15.0, 18.0, 21.0) if not small else (12.0, 14.0, 16.0)):
+        m_in = ndi.shift(cover, (L[1] / Lxy * sh * SS, L[0] / Lxy * sh * SS), order=1)
+        cres.append(ndi.gaussian_filter(np.clip(cover - m_in, 0, 1), 6.5 * SS) * cover)
+    cres = np.stack(cres, -1)
+    out_g = out_g + cres * (0.30 if not small else 0.35) * np.array([1.0, 0.97, 1.0], np.float32)
+
+    # 贴边：受光侧一道细亮线；背光侧一道棱镜彩边（R、G、B 的亮线落在不同深度 = 色散）
     ln = np.sqrt(nx * nx + ny * ny) + 1e-6; ux, uy = nx / ln, ny / ln
-    facing = np.clip(-(ux * 0.6 + uy * 0.8), 0, 1) ** 2.2
-    back = np.clip(ux * 0.6 + uy * 0.8, 0, 1) ** 3.0
-    rim = np.exp(-d / P['rim_w']) * inside
-    e = np.clip(1 - d / 1.6, 0, 1) * inside
+    facing = np.clip(-(ux * L[0] + uy * L[1]) / Lxy, 0, 1) ** 1.6
+    back = np.clip((ux * L[0] + uy * L[1]) / Lxy, 0, 1) ** 1.4
+    rw = 2.6 if small else 1.3
+    rim = np.exp(-d / rw) * cover
+    out_g = out_g + rim[..., None] * (facing[..., None] * 1.2 + 0.10)
+    pr = np.stack([np.exp(-((d - o) / (1.5 if not small else 2.6)) ** 2) for o in ((2.2, 3.6, 5.0) if not small else (3.5, 5.5, 7.5))], -1)
+    out_g = out_g + pr * back[..., None] * 0.55 * cover[..., None]
+    # 边缘暗带（玻璃侧壁把下方环境压暗，给轮廓）
+    band = np.clip((d - 1.5) / 2.5, 0, 1) * np.exp(-np.maximum(d - 4.0, 0) / (6.0 if not small else 9.0))
+    out_g = out_g * (1 - (0.22 if not small else 0.38) * band[..., None] * (1 - facing[..., None] * 0.6))
 
-    def shade(out):
-        k = P['env_k']
-        g = out * (1 - fres[..., None] * k) + env * fres[..., None] * k
-        g = g * np.array(P['tint']) + P['lift']
-        g = g + spec[..., None] + spec2[..., None] * s2l(hexc(P['spec2']))
-        g = g + cres[..., None] * s2l(hexc(P['cres'])) * P['cres_k']
-        g = g * (1 - P['band_k'] * band[..., None])
-        g = g + rim[..., None] * (facing[..., None] * P['rim_k'] + back[..., None] * s2l(hexc(P['back'])) * P['back_k'] + 0.12)
-        g = g * (1 - e[..., None] * 0.35) + e[..., None] * 0.35 * np.where(ny[..., None] < 0.1, 1.0, P['edge_lo'])
-        return g
+    img = ground * (1 - cover[..., None]) + out_g * cover[..., None]
 
-    A = shade(np.zeros((N, N, 3), np.float32)); M = shade(np.ones((N, N, 3), np.float32)) - A
-    maxoff = max(1.0, float(np.abs(np.stack([DX, DY])).max())) * disp[2]
-    dscale = 2 * maxoff / 0.94
-    return dict(path=shape_path(f), DX=DX, DY=DY, A=A, M=M, disp=disp, dscale=dscale)
-
-
-def _b64(im, fmt, **kw):
-    buf = io.BytesIO(); im.save(buf, fmt, **kw); return base64.b64encode(buf.getvalue()).decode()
-
-
-def _down(a, size=512):
-    return np.asarray(Image.fromarray(a.astype(np.float32), 'F').resize((size, size), Image.BOX))
+    # ---------------- 方块：超椭圆 + 上亮下暗的内边 ----------------
+    half, n = 232.0, 5.0
+    u = np.abs(xs - 256) / half; v = np.abs(ys - 256) / half
+    q = (u ** n + v ** n) ** (1 / n)
+    tsd = (1 - q) * half                                                     # 近似到边的距离
+    tile = np.clip(tsd * SS + 0.5, 0, 1)
+    edge = np.exp(-np.clip(tsd, 0, None) / 2.2)
+    tv = ys / 512
+    img = img + (edge * np.clip(1 - tv / 0.3, 0, 1) * 0.55)[..., None]
+    img = img * (1 - (edge * np.clip((tv - 0.72) / 0.28, 0, 1) * 0.10))[..., None]
+    rgba = np.concatenate([np.clip(img, 0, 1), tile[..., None]], -1)
+    return rgba
 
 
-def glass_svg_parts(g, pid):
-    """返回 (defs, layer)：layer 画在已经有背景的方块里；背景须是 <g id="{pid}scene">。"""
-    r = 0.5 + _down(g['DX']) / g['dscale']; gg = 0.5 + _down(g['DY']) / g['dscale']
-    dp = _b64(Image.fromarray((np.clip(np.stack([r, gg, np.full_like(r, 0.5)], -1), 0, 1) * 255 + 0.5).astype(np.uint8), 'RGB'), 'PNG', optimize=True)
-    def jpg(a): return _b64(Image.fromarray((l2s(np.stack([_down(a[..., c]) for c in range(3)], -1)) * 255 + 0.5).astype(np.uint8), 'RGB'), 'JPEG', quality=90, subsampling=0)
-    mj, aj = jpg(g['M']), jpg(np.clip(g['A'], 0, 1))
-    fe = []
-    for i, k in enumerate(g['disp']):
-        fe.append('<feDisplacementMap in="soft" in2="map" scale="%.2f" xChannelSelector="R" yChannelSelector="G" result="d%d"/>' % (g['dscale'] * k, i))
-        m = ['0 0 0 0 0'] * 3; m[i] = ' '.join('1' if j == i else '0' for j in range(5))
-        fe.append('<feColorMatrix in="d%d" values="%s 0 0 0 1 0" result="c%d"/>' % (i, ' '.join(m), i))
-    defs = f'''<path id="{pid}drop" d="{g['path']}"/>
-<clipPath id="{pid}dropClip"><use xlink:href="#{pid}drop"/></clipPath>
-<filter id="{pid}refract" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" color-interpolation-filters="sRGB">
-<feGaussianBlur in="SourceGraphic" stdDeviation="0.8" result="soft"/>
-<feImage xlink:href="data:image/png;base64,{dp}" x="0" y="0" width="512" height="512" preserveAspectRatio="none" result="map"/>
-{''.join(fe)}
-<feComposite in="c0" in2="c1" operator="arithmetic" k2="1" k3="1" result="rg"/>
-<feComposite in="rg" in2="c2" operator="arithmetic" k2="1" k3="1"/>
-</filter>
-<filter id="{pid}light" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" color-interpolation-filters="linearRGB">
-<feImage xlink:href="data:image/jpeg;base64,{mj}" x="0" y="0" width="512" height="512" preserveAspectRatio="none" result="M"/>
-<feImage xlink:href="data:image/jpeg;base64,{aj}" x="0" y="0" width="512" height="512" preserveAspectRatio="none" result="A"/>
-<feBlend in="SourceGraphic" in2="M" mode="multiply" result="lit"/>
-<feComposite in="lit" in2="A" operator="arithmetic" k2="1" k3="1"/>
-</filter>
-<filter id="{pid}shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter>'''
-    return defs
+def to_image(rgba, size):
+    N = rgba.shape[0]
+    a = rgba[..., 3:4]
+    prem = rgba[..., :3] * a
+    def down(ch): return np.asarray(Image.fromarray(ch.astype(np.float32), 'F').resize((size, size), Image.BOX))
+    P = np.stack([down(prem[..., c]) for c in range(3)], -1); A = down(a[..., 0])[..., None]
+    rgb = l2s(np.where(A > 1e-4, P / np.maximum(A, 1e-4), 0))
+    return Image.fromarray(np.concatenate([(rgb * 255 + 0.5), (A * 255 + 0.5)], -1).astype(np.uint8), 'RGBA')
 
 
-def logo_svg(pid, title, scene_defs, scene_body, g, shadow=0.42, shadow_color='#000000', tile_stroke=0.22, over=''):
-    gd = glass_svg_parts(g, pid)
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">
-<title>{title}</title>
-<defs>
-{scene_defs}
-<path id="{pid}tile" d="{TILE_D}"/>
-<clipPath id="{pid}tileClip"><use xlink:href="#{pid}tile"/></clipPath>
-<g id="{pid}scene">{scene_body}</g>
-{gd}
-</defs>
-<g clip-path="url(#{pid}tileClip)">
-<use xlink:href="#{pid}scene"/>
-<use xlink:href="#{pid}drop" transform="translate(9 16)" fill="{shadow_color}" opacity="{shadow}" filter="url(#{pid}shadow)"/>
-<g clip-path="url(#{pid}dropClip)"><g filter="url(#{pid}light)"><use xlink:href="#{pid}scene" filter="url(#{pid}refract)"/></g></g>
-{over}
-</g>
-<use xlink:href="#{pid}tile" fill="none" stroke="#ffffff" stroke-opacity="{tile_stroke}" stroke-width="2"/>
-</svg>'''
+def png_bytes(im):
+    buf = io.BytesIO(); im.save(buf, 'PNG', optimize=True); return buf.getvalue()
 
 
-def glow_grad(gid, c, a):
-    e = math.exp(-2.2)
-    st = ''.join('<stop offset="%.2f" stop-color="%s" stop-opacity="%.3f"/>' % (t, c, a * (math.exp(-2.2 * t * t) - e) / (1 - e)) for t in (0, 0.2, 0.4, 0.6, 0.8, 1.0))
-    return '<radialGradient id="%s">%s</radialGradient>' % (gid, st)
+def svg_wrap(im):
+    b64 = base64.b64encode(png_bytes(im)).decode()
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">\n'
+            '<title>LiquidGlassUI</title>\n'
+            '<!-- 由 tools/genlogo.py 光线追迹生成：冰川等高线上的一颗液态玻璃（折射 + 色散 + 焦散） -->\n'
+            '<image width="512" height="512" xlink:href="data:image/png;base64,%s"/>\n</svg>\n' % b64)
 
 
-def preview(g, scene_defs, scene_body, shadow=0.42, bg=(232, 236, 243)):
-    """数值预览（与 SVG 同公式），返回 512 RGB。"""
-    import cairosvg
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="%d" height="%d" viewBox="0 0 512 512"><defs>%s</defs>%s</svg>' % (N, N, scene_defs, scene_body)
-    im = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode()))).convert('RGB')
-    sc = s2l(np.asarray(im, np.float32) / 255)
-    sc = ndi.gaussian_filter(sc, (0.8 * SS, 0.8 * SS, 0))
-    out = np.zeros_like(sc)
-    for ch, k in enumerate(g['disp']):
-        out[..., ch] = ndi.map_coordinates(sc[..., ch], [(ys + g['DY'] * k) * SS - 0.5, (xs + g['DX'] * k) * SS - 0.5], order=1, mode='nearest')
-    inside = (g['M'][..., 0] != g['M'][0, 0, 0]) | (np.abs(g['DX']) > 0)
-    from skimage.draw import polygon
-    raw = s2l(np.asarray(im, np.float32) / 255)
-    lit = out * g['M'] + g['A']
-    # 用矢量路径的光栅当遮罩
-    msk = np.asarray(Image.open(io.BytesIO(cairosvg.svg2png(bytestring=('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 512 512"><path d="%s" fill="#fff"/></svg>' % (N, N, g['path'])).encode()))).convert('L'), np.float32)[..., None] / 255
-    sh = ndi.shift(ndi.gaussian_filter(msk[..., 0], 14 * SS), (16 * SS, 9 * SS), order=1)[..., None]
-    ground = raw * (1 - shadow * sh)
-    img = ground * (1 - msk) + lit * msk
-    tile = np.asarray(Image.open(io.BytesIO(cairosvg.svg2png(bytestring=('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 512 512"><path d="%s" fill="#fff"/></svg>' % (N, N, TILE_D)).encode()))).convert('L'), np.float32)[..., None] / 255
-    rgb = l2s(img) * tile + (np.array(bg) / 255) * (1 - tile)
-    return Image.fromarray((rgb * 255 + 0.5).astype(np.uint8)).resize((512, 512), Image.LANCZOS)
+def write_ico(path, images):
+    head = struct.pack('<HHH', 0, 1, len(images)); dirs = b''; data = b''
+    off = 6 + 16 * len(images)
+    for im in images:
+        b = png_bytes(im); s_ = im.size[0]
+        dirs += struct.pack('<BBBBHHII', s_ % 256, s_ % 256, 0, 0, 1, 32, len(b), off + len(data)); data += b
+    open(path, 'wb').write(head + dirs + data)
 
-
-def tile_finish(pid, dark=True):
-    """方块本身的做工：上沿一道亮边、下沿一道暗边（只露内侧半宽），外加极细颗粒。"""
-    hi, lo = (0.38, 0.35) if dark else (0.9, 0.10)
-    return (f'<linearGradient id="{pid}rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="{hi}"/>'
-            f'<stop offset="0.28" stop-color="#fff" stop-opacity="0"/><stop offset="0.75" stop-color="#000" stop-opacity="0"/>'
-            f'<stop offset="1" stop-color="#000" stop-opacity="{lo}"/></linearGradient>'
-            f'<filter id="{pid}grain" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"/>'
-            f'<feColorMatrix values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1.6 0 0 0 -0.72"/></filter>',
-            f'<rect width="512" height="512" filter="url(#{pid}grain)" opacity="{0.22 if dark else 0.35}" style="mix-blend-mode:overlay"/>'
-            f'<use xlink:href="#{pid}tile" fill="none" stroke="url(#{pid}rim)" stroke-width="5"/>')
-
-
-
-import os, sys
-ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
-OUT = ARGS[0] if ARGS else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs')
-SMALL = '--small' in sys.argv
-
-DROP = metaball([((198, 306), 100), ((344, 180), 60)])
-# 小尺寸：线少而粗，玻璃亮边更宽，缩到 16 px 仍认得出液滴
-SPACING, LW, LA = (52, 3.2, 0.3) if SMALL else (30, 1.3, 0.24)
-ARCS = ''.join('<circle cx="60" cy="480" r="%d"/>' % r for r in range(40, 700, SPACING))
-SCENE_DEFS = ('<linearGradient id="Ibg" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0" stop-color="#fdfeff"/>'
-              '<stop offset="0.6" stop-color="#e9f2f8"/><stop offset="1" stop-color="#d3e6f1"/></linearGradient>')
-SCENE_BODY = ('<rect width="512" height="512" fill="url(#Ibg)"/><g fill="none" stroke="#3f6f9f" stroke-opacity="%g" stroke-width="%g">%s</g>'
-              % (LA, LW, ARCS))
-LIGHT = dict(env_top='#ffffff', env_bot='#5b6f8f', env_k=0.5, tint=(0.96, 0.99, 1.02), band_k=0.3, back='#ffffff', back_k=0.8,
-             cres='#ffffff', cres_k=0.5, spec2='#ffffff', spec2_k=0.5, edge_lo=0.8, rim_k=1.4)
-SHADOW = 0.22
-if SMALL:   # 小图在白底上要站得住：底色加深一档，线更深，玻璃暗边带和影子加重
-    LIGHT.update(rim_w=5.0, rim_k=1.8, band_k=0.5, env_bot='#3d5276')
-    SCENE_DEFS = SCENE_DEFS.replace('#fdfeff', '#eef6fc').replace('#e9f2f8', '#cfe3f2').replace('#d3e6f1', '#a6c8e3')
-    SCENE_BODY = SCENE_BODY.replace('#3f6f9f', '#2c5a8a')
-    SHADOW = 0.38
 
 if __name__ == '__main__':
-    os.makedirs(OUT, exist_ok=True)
-    g = glass(DROP, **LIGHT)
-    fdefs, fover = tile_finish('I', dark=False)
-    svg = logo_svg('I', 'LiquidGlassUI', SCENE_DEFS + fdefs, SCENE_BODY, g, shadow=SHADOW, shadow_color='#1d3a66', tile_stroke=0.0, over=fover)
-    name = 'logo-small' if SMALL else 'logo'
-    open(os.path.join(OUT, name + '.svg'), 'w', encoding='utf-8', newline='\n').write(svg)
-    if '--preview' in sys.argv:
-        preview(g, SCENE_DEFS, SCENE_BODY, shadow=SHADOW, bg=(255, 255, 255)).save(os.path.join(OUT, name + '-preview.png'))
-    print(name, len(svg.encode()))
+    root = next((a for a in sys.argv[1:] if not a.startswith('--')), os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    big = render(3, False)
+    small = render(2, True)
+    os.makedirs(os.path.join(root, 'docs'), exist_ok=True)
+    open(os.path.join(root, 'docs', 'logo.svg'), 'w', encoding='utf-8', newline='\n').write(svg_wrap(to_image(big, 512)))
+    open(os.path.join(root, 'docs', 'logo-small.svg'), 'w', encoding='utf-8', newline='\n').write(svg_wrap(to_image(small, 128)))
+    ico = [to_image(small, s_) for s_ in (16, 20, 24, 32, 40, 48)] + [to_image(big, s_) for s_ in (64, 128, 256)]
+    write_ico(os.path.join(root, 'examples', 'gallery', 'resources', 'app.ico'), ico)
+    print('ok')
