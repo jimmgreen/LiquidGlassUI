@@ -67,6 +67,7 @@ private:
     float Frac(double v) const noexcept;
     lg::Point Center() const noexcept;          // 绝对
     float Radius() const noexcept;
+    float Grab() const noexcept;               // 可交互时四周多留的抓取边
     bool OnRing(lg::Point local) const noexcept;
     double ValueAt(lg::Point local) const noexcept;
     void Set(double v, bool notify);

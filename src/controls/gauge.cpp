@@ -16,6 +16,7 @@ constexpr uint32_t kVkLeft = 0x25, kVkUp = 0x26, kVkRight = 0x27, kVkDown = 0x28
 constexpr float kStart = 135.0f, kSweep = 270.0f;   // DrawArc：0° 朝右、顺时针为正
 constexpr float kPi = 3.14159265358979f;
 constexpr float kRoom = 5.0f;                       // 给珠子鼓起留的边
+constexpr float kGrab = 14.0f;                      // 可交互时环外再留的抓取边（点在环外沿也能抓到）
 constexpr kit::SpringParam kHead{19.0f, 0.62f};
 constexpr kit::SpringParam kBody{8.5f, 0.92f};
 constexpr kit::SpringParam kDragHead{34.0f, 0.86f};
@@ -90,6 +91,7 @@ Gauge& Gauge::Zones(std::vector<GaugeZone> zones) {
 }
 Gauge& Gauge::Interactive(bool on) {
     interactive_ = on;
+    RelayoutParent();
     Invalidate();
     return *this;
 }
@@ -125,16 +127,19 @@ float Gauge::Frac(double v) const noexcept { return static_cast<float>((v - min_
 
 lg::Point Gauge::Center() const noexcept {
     const lg::Rect& a = AbsoluteBounds();
-    return {a.x + a.w * 0.5f, a.y + diameter_ * 0.5f};
+    return {a.x + a.w * 0.5f, a.y + Grab() + diameter_ * 0.5f};
 }
+
+// 命中只在控件矩形里：以前矩形只比环外沿多 5（kRoom），点在环外沿、珠子边上会落到别处。
+float Gauge::Grab() const noexcept { return interactive_ ? kGrab : 0.0f; }
 
 float Gauge::Radius() const noexcept { return diameter_ * 0.5f - thickness_ * 0.5f - kRoom; }
 
 lg::Size Gauge::Measure(lg::Size available, const lg::Theme&) {
-    float w = diameter_;
+    float w = diameter_ + Grab() * 2.0f;
     if (rt::Bounded(available.w) && available.w > 0.0f) w = std::min(w, std::max(available.w, 96.0f));
     // 下沿：两端点（45°）+ 半个凹槽 + 端值文字
-    const float h = diameter_ * 0.5f + 0.7071f * Radius() + thickness_ * 0.5f + 28.0f;
+    const float h = Grab() + diameter_ * 0.5f + 0.7071f * Radius() + thickness_ * 0.5f + 28.0f;
     return {w, h};
 }
 
