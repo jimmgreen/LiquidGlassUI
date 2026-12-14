@@ -3315,11 +3315,11 @@ void PageWindowFrame(lg::Window&, lg::Column& page) {
 #include "surface_page.h"
 
 const PageSpec kPages[] = {
-    {L"设计工作台", L"workspace", L"表单与设置", L"切换图纸、输出选项和历史记录，保留正在编辑的内容。", PageWorkspace},
-    {nullptr, L"editors", L"输入与选择", L"从历史记录中选择图层，输入精确尺寸，或一次添加多条命令。", PageEditors},
-    {nullptr, L"data-grid", L"数据表格", L"在同一张表里校对图名、选择图幅并查看出图进度。", PageDataGrid},
-    {nullptr, L"collections", L"分组与目录", L"按用途整理命令，按目录浏览图纸。", PageCollections},
-    {nullptr, L"surfaces", L"抽屉与对话框", L"通过侧栏调整选项，在对话框中确认操作，跟踪任务进度。", PageSurfaces},
+    {L"Workbench", L"workspace", L"Forms & Settings", L"Switch between sheet, output options and history without losing what you are editing.", PageWorkspace},
+    {nullptr, L"editors", L"Inputs & Pickers", L"Pick a layer from history, type exact sizes, or add several commands at once.", PageEditors},
+    {nullptr, L"data-grid", L"Data Tables", L"Check sheet names, choose paper sizes and follow plot progress in one table.", PageDataGrid},
+    {nullptr, L"collections", L"Groups & Folders", L"Commands grouped by purpose, sheets browsed by folder.", PageCollections},
+    {nullptr, L"surfaces", L"Drawers & Dialogs", L"Adjust options in a drawer, confirm in a dialog, follow task progress.", PageSurfaces},
     {L"Actions", L"button", L"Button", L"A pill of liquid glass: clear or tinted, four sizes, optional icon.", PageButton},
     {nullptr, L"action-button", L"Action Button", L"Runs an async action in place: pending, success or error.", PageActionButton},
     {nullptr, L"button-group", L"Button Group", L"Several actions sharing one piece of glass.", PageButtonGroup},
@@ -3459,8 +3459,9 @@ void Build(lg::Window& w, const std::wstring& image, bool motion, int optics, st
 
     for (const PageSpec& spec : kPages) {
         if (spec.group) {
-            auto& heading = nav.Add<PageText>(spec.group, 12.0f, 600, PageText::Tone::Faint);
-            heading.Margin(Thickness{12.0f, nav.ChildCount() > 1 ? 18.0f : 6.0f, 0.0f, 6.0f});
+            // 组标题：比条目（14）小一号、靠字重和次要色分层；Faint 太淡，像禁用。
+            auto& heading = nav.Add<PageText>(spec.group, 13.0f, 600, PageText::Tone::Muted);
+            heading.Margin(Thickness{12.0f, nav.ChildCount() > 1 ? 20.0f : 6.0f, 0.0f, 6.0f});
         }
         const int index = static_cast<int>(gal.pages.size());
         auto& item = nav.Add<NavItem>(spec.name, [index]() { gal.Show(index); });
