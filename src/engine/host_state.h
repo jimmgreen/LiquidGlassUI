@@ -130,6 +130,31 @@ struct HostState {
     bool RenderUnder(Slot& slot, const GlassPaint& g, const D2D1_MATRIX_3X2_F& m, int origin_x,
                      int origin_y, uint32_t w, uint32_t h);
     bool DrawGlass(lg::Painter& painter, const GlassPaint& glass);
+
+    // ---- 邻色映边：实色（Tinted）玻璃把自己的颜色映到相邻玻璃朝向它的那段边缘上 ----
+    // 登记表跨帧保留：局部重绘只画脏区内的控件，帧末 reg = 本帧画到的 ∪ 脏区外的旧条目；
+    // 表有变化（出现 / 消失 / 移动 / 换色）时补画受影响的一圈，先画的邻居下一帧拿到新颜色。
+    struct Spill {
+        D2D1_RECT_F px{};        // 发色玻璃（目标像素）
+        float extent = 0.0f;     // 映色最远伸到玻璃外多远（像素）
+        lg::Color color{};
+        float strength = 0.0f;
+    };
+    std::vector<Spill> spill_reg, spill_now, spill_next;
+    D2D1_RECT_F frame_clip_px{};   // 本帧脏区（目标像素）
+    float origin_x = 0.0f, origin_y = 0.0f;   // 宿主变换的平移（像素 → 窗口 DIP）
+    bool spill_pending = false;
+    lg::Rect spill_dirty{};        // 待补画（窗口 DIP）
+    struct SpillStops {
+        uint32_t key = 0;
+        ComPtr<ID2D1GradientStopCollection> stops;
+    };
+    std::vector<SpillStops> spill_stops;
+    // 在刚画好的玻璃（px，恒等变换下）上叠邻居映来的颜色。
+    void DrawSpill(ID2D1DeviceContext2* context, const D2D1_RECT_F& px, float radius, const GlassPaint& g,
+                   const D2D1_MATRIX_3X2_F& m);
+    // 帧末合并登记表；返回需补画的像素矩形（宽 0 = 无变化）。
+    D2D1_RECT_F EndSpillFrame();
 };
 
 // 把目标的一块拷进 bmp（左上角对齐）。LUMEN 画这一帧时压着脏区裁剪（PushClip），

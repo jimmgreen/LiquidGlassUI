@@ -189,6 +189,7 @@ void Painter::BeginFrame(ID2D1DeviceContext2* dc, float scale) {
     impl_->stack.clear();
     impl_->unbalanced = false;
     clip_depth_ = 0;
+    frame_clip_ = {};
     scale_ = scale > 0.0f ? scale : 1.0f;
     if (dc_) {
         dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
@@ -457,6 +458,7 @@ void Painter::PushClip(const Rect& r, bool antialias) {
     if (!dc_) return;
     dc_->PushAxisAlignedClip(ToD2D(r), antialias ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
     impl_->stack.push_back({Impl::Kind::Clip, {}});
+    if (clip_depth_ == 0) frame_clip_ = r;
     ++clip_depth_;
 }
 

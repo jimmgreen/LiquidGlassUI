@@ -166,6 +166,7 @@ void HostState::ResetDevice() {
     aux_brush.Reset();
     round_stroke.Reset();
     aux_failed = false;
+    spill_stops.clear();
     formats.clear();
     frame_ready = false;
     gather.field.Reset();
@@ -190,6 +191,7 @@ void HostState::BeginFrame(ID2D1DeviceContext2* context, void* identity) {
     dc = context;
     cursor = 0;
     frame_ready = false;
+    spill_now.clear();
 }
 
 HostState::Slot* HostState::AcquireSlot() {
@@ -625,6 +627,8 @@ bool HostState::DrawGlass(lg::Painter& painter, const GlassPaint& g) {
     c.shape[0] = radius;   // 所有光学共用的圆角（Kit 分支此前漏写，导致方角）
 
     float input_pad = 4.0f;
+    bool emits = false;     // 实色玻璃：登记为映色光源
+    lg::Color emit{};
     const float aim_mix = mat.cursor_light ? std::clamp(g.light.aim_mix, 0.0f, 1.0f) : 0.0f;
 
     if (mat.optics == GlassOptics::Kit) {
@@ -648,6 +652,8 @@ bool HostState::DrawGlass(lg::Painter& painter, const GlassPaint& g) {
             const float ca = cover.a <= 0.0f ? 1.0f : std::clamp(cover.a, 0.0f, 1.0f);
             cover = {surface.r + (cover.r - surface.r) * ca, surface.g + (cover.g - surface.g) * ca,
                      surface.b + (cover.b - surface.b) * ca, 1.0f};
+            emits = true;
+            emit = cover;
         } else if ((mode == KitMode::Refract || radial) && cover.a <= 0.0f) {
             // 卡片（Radial）同样走自动覆盖色：此前只判 Refract，卡片在暗页仍是白色。
             // 网站：清透玻璃的覆盖色——亮页白、暗页黑（卡片暗色为 #282828）。
@@ -809,8 +815,160 @@ bool HostState::DrawGlass(lg::Painter& painter, const GlassPaint& g) {
 
     context->SetTransform(D2D1::Matrix3x2F::Identity());
     context->DrawImage(slot->glass.Get(), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    DrawSpill(context, px, radius, g, m);
     context->SetTransform(m);
+    if (emits) {
+        // 色度门：灰 / 白 / 黑的实色玻璃不映色；暗页提亮一点，映在深色玻璃上才看得见。
+        const float hi = std::max({emit.r, emit.g, emit.b}), lo = std::min({emit.r, emit.g, emit.b});
+        const float chroma = hi > 1e-3f ? (hi - lo) / hi : 0.0f;
+        float gate = std::clamp((chroma - 0.18f) / (0.55f - 0.18f), 0.0f, 1.0f);
+        gate = gate * gate * (3.0f - 2.0f * gate);
+        const float strength = gate * std::clamp(g.alpha, 0.0f, 1.0f) * (dark ? 0.92f : 0.90f);
+        if (strength > 0.02f) {
+            lg::Color c = emit;
+            const float lift = dark ? 0.22f : 0.06f;
+            c = {c.r + (1.0f - c.r) * lift, c.g + (1.0f - c.g) * lift, c.b + (1.0f - c.b) * lift, 1.0f};
+            const float extent = std::min(1.75f * min_px, 72.0f * s) + 2.0f;
+            spill_now.push_back({px, extent, c, strength});
+        }
+    }
     return true;
+}
+
+namespace {
+
+bool Overlaps(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept {
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+bool NearRect(const D2D1_RECT_F& a, const D2D1_RECT_F& b, float tol) noexcept {
+    return std::fabs(a.left - b.left) <= tol && std::fabs(a.top - b.top) <= tol &&
+           std::fabs(a.right - b.right) <= tol && std::fabs(a.bottom - b.bottom) <= tol;
+}
+
+bool SameSpill(const HostState::Spill& a, const HostState::Spill& b) noexcept {
+    return NearRect(a.px, b.px, 0.75f) && std::fabs(a.color.r - b.color.r) < 0.02f &&
+           std::fabs(a.color.g - b.color.g) < 0.02f && std::fabs(a.color.b - b.color.b) < 0.02f &&
+           std::fabs(a.strength - b.strength) < 0.03f;
+}
+
+} // namespace
+
+void HostState::DrawSpill(ID2D1DeviceContext2* context, const D2D1_RECT_F& px, float radius, const GlassPaint& g,
+                          const D2D1_MATRIX_3X2_F& m) {
+    if (spill_reg.empty() && spill_now.empty()) return;
+    const float s = std::max(0.01f, m._11);
+    const float w = px.right - px.left, h = px.bottom - px.top;
+    const float mind = std::min(w, h);
+    if (mind < 6.0f * s) return;
+    // 自己也是实色玻璃时只映三成（颜色叠颜色会脏）
+    const float self = (g.material.tinted ? 0.3f : 1.0f) * std::clamp(g.alpha, 0.0f, 1.0f);
+    D2D1_RECT_F fused[kMaxGlassNeighbors];
+    int nf = 0;
+    if (g.neighbors) {
+        const int n = std::clamp(g.neighbor_count, 0, kMaxGlassNeighbors);
+        for (int i = 0; i < n; ++i) fused[nf++] = ToPx(m, g.neighbors[i].rect);
+    }
+    const float cx = (px.left + px.right) * 0.5f, cy = (px.top + px.bottom) * 0.5f;
+    auto paint = [&](const Spill& e) {
+        // 相交 / 贴着：同一块、融合或叠在上面的玻璃，不映
+        const float dx = std::max({0.0f, e.px.left - px.right, px.left - e.px.right});
+        const float dy = std::max({0.0f, e.px.top - px.bottom, px.top - e.px.bottom});
+        if (dx < 0.5f && dy < 0.5f) return;
+        for (int i = 0; i < nf; ++i)
+            if (NearRect(fused[i], e.px, 1.5f)) return;
+        const float emind = std::min(e.px.right - e.px.left, e.px.bottom - e.px.top);
+        // 只映贴得近的邻居（并排的按钮、分段）：间距 ≤ full 全强，到 reach 衰减为 0；
+        // 上下两排之间（≈ 18 DIP）基本不映，免得一圈杂色。
+        const float reach = std::min(20.0f * s, 0.7f * std::min(mind, emind));
+        const float full = reach * 0.45f;
+        const float d = std::sqrt(dx * dx + dy * dy);
+        if (d >= reach) return;
+        float t = std::clamp((d - full) / std::max(1.0f, reach - full), 0.0f, 1.0f);
+        const float f = 1.0f - t * t * (3.0f - 2.0f * t);
+        const float a = e.strength * f * self;
+        if (a < 0.02f) return;
+        // 光源：邻居外沿上离本块中心最近的点；半径不超出登记的范围（补画区靠它算）
+        const float ex = std::clamp(cx, e.px.left, e.px.right), ey = std::clamp(cy, e.px.top, e.px.bottom);
+        const float rr = std::max(2.0f, std::min(mind * 0.9f + d, e.extent - 2.0f));
+        const uint32_t key = (static_cast<uint32_t>(std::lround(std::clamp(e.color.r, 0.0f, 1.0f) * 255.0f)) << 16) |
+                             (static_cast<uint32_t>(std::lround(std::clamp(e.color.g, 0.0f, 1.0f) * 255.0f)) << 8) |
+                             static_cast<uint32_t>(std::lround(std::clamp(e.color.b, 0.0f, 1.0f) * 255.0f));
+        ID2D1GradientStopCollection* stops = nullptr;
+        for (const SpillStops& k : spill_stops)
+            if (k.key == key) stops = k.stops.Get();
+        if (!stops) {
+            if (spill_stops.size() >= 24) spill_stops.clear();
+            const D2D1_COLOR_F c0 = D2D1::ColorF(e.color.r, e.color.g, e.color.b, 1.0f);
+            const D2D1_GRADIENT_STOP gs[4] = {{0.0f, c0},
+                                              {0.40f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.62f)},
+                                              {0.75f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.18f)},
+                                              {1.0f, D2D1::ColorF(e.color.r, e.color.g, e.color.b, 0.0f)}};
+            SpillStops k;
+            k.key = key;
+            if (FAILED(context->CreateGradientStopCollection(gs, 4, &k.stops))) return;
+            stops = k.stops.Get();
+            spill_stops.push_back(std::move(k));
+        }
+        ComPtr<ID2D1RadialGradientBrush> brush;
+        if (FAILED(context->CreateRadialGradientBrush(
+                D2D1::RadialGradientBrushProperties(D2D1::Point2F(ex, ey), D2D1::Point2F(0.0f, 0.0f), rr, rr), stops,
+                &brush)))
+            return;
+        // 沿圆角边缘的一圈：外沿一道清楚的色边，往里几层越来越淡（像玻璃厚边把邻色折进来）。
+        struct Band {
+            float w, a;
+        };
+        static constexpr Band kBands[] = {{1.4f, 0.95f}, {3.4f, 0.40f}, {6.5f, 0.16f}, {11.0f, 0.06f}};
+        for (const Band& b : kBands) {
+            const float bw = b.w * s, in = bw * 0.5f;
+            if (bw >= mind * 0.5f) break;
+            brush->SetOpacity(std::min(1.0f, a * b.a));
+            const float rad = std::max(0.0f, radius - in);
+            context->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(px.left + in, px.top + in, px.right - in, px.bottom - in), rad, rad),
+                brush.Get(), bw);
+        }
+    };
+    for (const Spill& e : spill_now) paint(e);
+    for (const Spill& e : spill_reg) {
+        bool redrawn = false;   // 本帧已重画过的同一块：用新的
+        for (const Spill& n : spill_now)
+            if (Overlaps(n.px, e.px)) {
+                redrawn = true;
+                break;
+            }
+        if (!redrawn) paint(e);
+    }
+}
+
+D2D1_RECT_F HostState::EndSpillFrame() {
+    spill_next = spill_now;
+    for (const Spill& e : spill_reg)
+        if (!Overlaps(e.px, frame_clip_px)) spill_next.push_back(e);   // 脏区外：没被重画，照旧
+    D2D1_RECT_F dirty{};
+    bool any = false;
+    auto grow = [&](const Spill& e) {
+        const D2D1_RECT_F r{e.px.left - e.extent, e.px.top - e.extent, e.px.right + e.extent, e.px.bottom + e.extent};
+        if (!any) {
+            dirty = r;
+            any = true;
+        } else {
+            dirty = {std::min(dirty.left, r.left), std::min(dirty.top, r.top), std::max(dirty.right, r.right),
+                     std::max(dirty.bottom, r.bottom)};
+        }
+    };
+    auto has = [](const std::vector<Spill>& list, const Spill& e) {
+        for (const Spill& x : list)
+            if (SameSpill(x, e)) return true;
+        return false;
+    };
+    for (const Spill& e : spill_next)
+        if (!has(spill_reg, e)) grow(e);
+    for (const Spill& e : spill_reg)
+        if (!has(spill_next, e)) grow(e);
+    spill_reg.swap(spill_next);
+    return any ? dirty : D2D1_RECT_F{};
 }
 
 } // namespace engine
@@ -936,6 +1094,24 @@ void GlassHost::DrawOverlay(lg::Painter& painter, const lg::Theme& theme) {
     DrawSweepOver(painter);
     const std::vector<TopLayer*> tops = tops_;
     for (TopLayer* t : tops) t->DrawTop(painter, theme);
+    // 邻色映边：登记表有变化时，下一拍补画受影响的一圈（帧内先画的邻居拿的是上一帧的表）
+    if (state_) {
+        const D2D1_RECT_F d = state_->EndSpillFrame();
+        if (d.right > d.left && d.bottom > d.top) {
+            const float sc = std::max(0.01f, state_->scale);
+            const lg::Rect r{(d.left - state_->origin_x) / sc, (d.top - state_->origin_y) / sc, (d.right - d.left) / sc,
+                             (d.bottom - d.top) / sc};
+            if (state_->spill_pending && !state_->spill_dirty.IsEmpty()) {
+                const lg::Rect& o = state_->spill_dirty;
+                const float x0 = std::min(o.x, r.x), y0 = std::min(o.y, r.y);
+                state_->spill_dirty = {x0, y0, std::max(o.Right(), r.Right()) - x0, std::max(o.Bottom(), r.Bottom()) - y0};
+            } else {
+                state_->spill_dirty = r;
+            }
+            state_->spill_pending = true;
+            Animate();
+        }
+    }
     if (Perf().on) Perf().End();
 }
 
@@ -1323,6 +1499,10 @@ void GlassHost::DrawGather(lg::Painter& painter) {
 }
 
 bool GlassHost::OnAnimate(float dt_seconds) {
+    if (state_ && state_->spill_pending) {
+        state_->spill_pending = false;
+        if (auto* host = HostOf(); host && !state_->spill_dirty.IsEmpty()) host->HostInvalidate(state_->spill_dirty);
+    }
     const bool base = lg::StackPanel::OnAnimate(dt_seconds);
     if (state_ && state_->sweep.phase != engine::HostState::Sweep::Idle) {
         // 换页按墙钟走；旧页拍下后的下一拍在这里换上新页（不在绘制中途改控件）。
@@ -1377,6 +1557,16 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
     }
     st.host_px = D2D1::RectF(left, top, right, bottom);
     st.scale = m._11;
+    st.origin_x = m._31;
+    st.origin_y = m._32;
+    {
+        // 本帧脏区（窗口 DIP → 目标像素）；窗口没压裁剪时按整个宿主
+        const lg::Rect fc = painter.FrameClip();
+        const float ps = painter.Scale();
+        st.frame_clip_px = fc.IsEmpty() ? st.host_px
+                                        : D2D1::RectF(std::floor(fc.x * ps), std::floor(fc.y * ps),
+                                                      std::ceil(fc.Right() * ps), std::ceil(fc.Bottom() * ps));
+    }
 
     BackdropKind kind = kind_;
     // 背景源 → 目标像素空间

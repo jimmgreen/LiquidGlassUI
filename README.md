@@ -5,6 +5,7 @@
 自带底层的液态玻璃组件库：C++20 · Win32 / DirectComposition / D2D 自定义效果 · 真折射（不是“模糊加描边”）。
 
 - **光学**：移植自 `D:\pulse` 桌面整理插件的液态玻璃着色器（超椭圆 SDF、Snell 折射剖面、三色散、菲涅耳边缘、双瓣高光、smooth-min 融合），HLSL 与 C++ 单测共用同一份 `lg_optics.hlsli`。
+- **邻色映边**：实色（Tinted）玻璃会把自己的颜色映到并排的相邻玻璃朝向它的那段圆角边缘上——外沿一道清楚的色边、往里几层渐淡，离得越远越弱（间距 ≤ 9 DIP 全强，约 20 DIP 消失；上下两排基本不映），相交 / 融合的玻璃不映，实色玻璃只受三成，灰白黑不发色。所有控件自动获得，零配置；静止零开销（宿主跨帧登记，局部重绘只补画受影响的一圈）。
 - **组件形态**：参考 [liquidglass.onemorethink.dev](https://liquidglass.onemorethink.dev/docs)（React + WebGL2），按原生控件模型（`ControlOf` 链式 setter、Measure/Draw、UIA）重写。
 - **静止零开销**：只有弹簧在动时才请求动画时钟；背景源的效果图由 D2D 按玻璃实际请求的区域计算。
 

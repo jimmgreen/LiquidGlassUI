@@ -117,6 +117,8 @@ public:
     void PushClip(const Rect& r, bool antialias = true);
     void PopClip();
     int ClipDepth() const noexcept { return clip_depth_; }
+    // 本帧最外层裁剪（窗口 DIP；窗口按脏区压的那一层）。空 = 本帧未压裁剪（整窗）。
+    Rect FrameClip() const noexcept { return frame_clip_; }
     // 圆角裁剪：Prepare 阶段建几何（可省略，Push 时补建），Push / Pop 成对。
     void PrepareRoundedClip(const Rect& r, float radius);
     void PushRoundedClip(const Rect& r, float radius);
@@ -139,6 +141,7 @@ private:
     Color backdrop_{0.0f, 0.0f, 0.0f, 1.0f};
     float scale_ = 1.0f;
     int clip_depth_ = 0;
+    Rect frame_clip_{};
 };
 
 }  // namespace lg::rt
