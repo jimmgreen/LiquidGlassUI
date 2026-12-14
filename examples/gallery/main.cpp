@@ -2960,7 +2960,7 @@ void PageIconView(lg::Window&, lg::Column& page) {
 
 void PageDivider(lg::Window&, lg::Column& page) {
     using namespace lg;
-    // Divider：刻进玻璃的接缝（暗线 + 高光，两端渐隐）；带标签时接缝流成一颗玻璃胶囊。
+    // Divider：刻进玻璃的接缝（暗线 + 高光，两端渐隐）；带标签时中间浮着一颗轻玻璃胶囊。
     auto& f = Ex(page, L"Seam", L"A groove cut into the glass: a shaded wall and a lit wall, fading out at both ends.", 300.0f);
     auto& card = f.Add<lg::Card>();
     card.Radius(22.0f).MinSize(Size{340.0f, 0.0f}).MaxSize(Size{340.0f, 100000.0f});
@@ -2973,7 +2973,7 @@ void PageDivider(lg::Window&, lg::Column& page) {
     list.Add<lg::Label>(L"\u6279\u6CE8");
     list.Add<lg::Divider>().Strong(true);
     list.Add<lg::Label>(L"\u641C\u7D22");
-    auto& g = Ex(page, L"With a label", L"The seam flows into a bead of clear glass and back out: the threads fuse with the capsule.").Add<Column>();
+    auto& g = Ex(page, L"With a label", L"A light capsule of clear glass floats on the seam; the groove fades out on either side.").Add<Column>();
     g.Spacing(18.0f).MinSize(Size{420.0f, 0.0f}).MaxSize(Size{420.0f, 100000.0f});
     g.Add<lg::Divider>(std::wstring_view{L"\u4ECA\u5929"});
     g.Add<lg::Divider>(std::wstring_view{L"Earlier this week"});
@@ -3381,7 +3381,7 @@ const PageSpec kPages[] = {
     {nullptr, L"toolbar", L"Toolbar", L"A strip of glass for commands, tools and toggles.", PageToolbar},
     {nullptr, L"status-bar", L"Status Bar", L"A floating strip of glass for the state of things.", PageStatusBar},
     {nullptr, L"scroll", L"Scroll", L"A clipped view whose bar is the slider's glass knob.", PageScroll},
-    {nullptr, L"divider", L"Divider", L"A groove cut into the glass; with a label it flows into a bead.", PageDivider},
+    {nullptr, L"divider", L"Divider", L"A groove cut into the glass; a label floats on it as a glass capsule.", PageDivider},
     {L"Effects", L"sweep", L"Sweep", L"A wave of colour that turns the page from a button.", PageSweep},
     {nullptr, L"lens", L"Lens", L"The glass lens on its own, with custom highlights.", PageLens},
 };

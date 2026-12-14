@@ -1,4 +1,4 @@
-// divider.cpp —— lg::Divider：刻进玻璃的接缝（暗线 + 高光），两端渐隐；可带一颗融合的玻璃胶囊标签。
+// divider.cpp —— lg::Divider：刻进玻璃的接缝（暗线 + 高光），两端渐隐；可带一颗浮在接缝上的玻璃胶囊标签。
 #include "lg/Divider.h"
 #include "lg/Type.h"
 #include "lg/GlassPaint.h"
@@ -12,12 +12,10 @@ namespace {
 constexpr float kCapH = 24.0f;        // 胶囊高
 constexpr float kCapPadX = 11.0f;
 constexpr float kFont = type::kCaption;
-constexpr float kThread = 3.0f;       // 玻璃细丝粗细
-constexpr float kThreadLen = 26.0f;   // 细丝长度（两侧各一段）
-constexpr float kFuse = 9.0f;         // 细丝与胶囊的融合半径
+constexpr float kGap = 8.0f;          // 接缝在胶囊两侧渐隐后留出的空隙
+constexpr float kLabelSide = 34.0f;   // 胶囊两侧至少各留的接缝长度（测量用）
 constexpr float kFadeMax = 32.0f;
 constexpr float kFadeFrac = 0.18f;
-constexpr float kTuck = 10.0f;       // 刻痕伸进细丝下面再淡掉的长度
 
 lg::Color Clear(lg::Color c) noexcept { return {c.r, c.g, c.b, 0.0f}; }
 
@@ -65,7 +63,7 @@ Divider& Divider::Text(std::wstring_view text) {
 lg::Size Divider::Measure(lg::Size, const lg::Theme&) {
     if (HasLabel()) {
         run_.Set(text_, kFont, 500);
-        return {std::ceil(run_.Size().w) + kCapPadX * 2.0f + kThreadLen * 2.0f, kCapH};
+        return {std::ceil(run_.Size().w) + kCapPadX * 2.0f + kLabelSide * 2.0f, kCapH};
     }
     return vertical_ ? lg::Size{2.0f, 0.0f} : lg::Size{0.0f, 2.0f};
 }
@@ -81,8 +79,7 @@ void Divider::Groove(lg::Painter& painter, float from, float to, float at, bool 
     const float len = to - from;
     if (len <= 0.5f) return;
     const float f = fade_ ? std::min(kFadeMax, len * kFadeFrac) : 0.0f;
-    // 不渐隐的一端接着玻璃细丝：也收一小段（藏在细丝下面），避免硬接处冒出亮点。
-    const float lo = fade_lo ? f : std::min(kTuck, len * 0.5f), hi = fade_hi ? f : std::min(kTuck, len * 0.5f);
+    const float lo = fade_lo ? f : 0.0f, hi = fade_hi ? f : 0.0f;
     // 两条 1px：暗线在前（上 / 左），高光紧贴其后。
     for (int line = 0; line < 2; ++line) {
         const lg::Color c = line == 0 ? shade : light;
@@ -131,38 +128,23 @@ void Divider::Draw(lg::Painter& painter, const lg::Theme& theme) {
         return;
     }
 
-    // 标签：刻痕在细丝外端停下（不渐隐，接上玻璃），细丝与胶囊融成一滴。
+    // 标签：接缝在胶囊两侧各停在 kGap 外（照常按 Fade 渐隐），
+    // 胶囊是一颗低矮的清透玻璃，浮在接缝上，不与接缝相连。
     const lg::Rect cap = Capsule();
-    const float cy = cap.y + cap.h * 0.5f;
-    const lg::Rect left{cap.x - kThreadLen, cy - kThread * 0.5f, kThreadLen + kCapH * 0.5f, kThread};
-    const lg::Rect right{cap.Right() - kCapH * 0.5f, cy - kThread * 0.5f, kThreadLen + kCapH * 0.5f, kThread};
-    Groove(painter, r.x + inset_, left.x + kTuck, y, true, false, shade, light);
-    Groove(painter, right.Right() - kTuck, r.Right() - inset_, y, false, true, shade, light);
-
-    const GlassShape shapes[3] = {{cap, kCapH * 0.5f}, {left, kThread * 0.5f}, {right, kThread * 0.5f}};
+    Groove(painter, r.x + inset_, cap.x - kGap, y, true, true, shade, light);
+    Groove(painter, cap.Right() + kGap, r.Right() - inset_, y, true, true, shade, light);
+    const lg::Rect bead{cap.x, cap.y + 1.0f, cap.w, cap.h - 2.0f};
     GlassPaint g;
     g.material = HostMaterial(*this);
     g.dark = dark;
     g.surface = p.stage;
-    g.rest_height = kCapH;
-    g.smooth_k = kFuse;
-    // 胶囊：两侧细丝都是邻居；细丝：只与胶囊融合。光的落点相对各自中心，这里都用默认（正上方）。
-    const GlassShape threads[2] = {shapes[1], shapes[2]};
-    g.shape = shapes[0];
-    g.neighbors = threads;
-    g.neighbor_count = 2;
+    g.shape = {bead, bead.h * 0.5f};
+    g.rest_height = bead.h * 0.6f;   // 比按钮矮：透镜与投影都更轻
     const bool real = PaintGlass(painter, *this, g);
-    for (int i = 1; i < 3; ++i) {
-        GlassPaint t = g;
-        t.shape = shapes[i];
-        t.neighbors = &shapes[0];
-        t.neighbor_count = 1;
-        PaintGlass(painter, *this, t);
-    }
     if (!real) {
         // 没有宿主：半透明白胶囊 + 细描边（网站 CSS 兜底同一语言）。
-        painter.FillRoundedRect(cap, kCapH * 0.5f, dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.08f} : lg::Color{1.0f, 1.0f, 1.0f, 0.7f});
-        painter.StrokeRoundedRect(cap, kCapH * 0.5f, p.border, 1.0f);
+        painter.FillRoundedRect(bead, bead.h * 0.5f, dark ? lg::Color{1.0f, 1.0f, 1.0f, 0.08f} : lg::Color{1.0f, 1.0f, 1.0f, 0.7f});
+        painter.StrokeRoundedRect(bead, bead.h * 0.5f, p.border, 1.0f);
     }
     run_.Draw(painter, run_.CenterIn(cap), p.muted_fg, p.stage);
 }
