@@ -5,6 +5,9 @@
 //   （最大 22×14，Checkbox 帽的光学）把蓝色边沿弯折，按速度拉长，弹簧停下时缩小淡掉。
 //   Indeterminate(true)：没有珠子；一段液体从左端涌出、中段被拉长、到右端收拢消失（头尾同一条
 //   ease-in-out、尾巴晚 22% 出发，1.6 s 一遍），只在这种状态下、且真正画出来时持续动画。
+//   达成波：值到 100%、液柱涨满的那一刻，一道四色波（Sweep 的小号：pale 领头、light、强调色、deep 拖尾）
+//   从左到右扫过液柱，一颗清透玻璃珠骑在波前把色带弯折，扫完后整条液柱泛一圈柔光（约 1.5 s，只放一次；
+//   CompleteWave(false) 关；减少动态时不放）。
 //   Label(文字)：上方一行 13px medium，右端显示百分比（neutral-500），与 Slider 的标题行一致。
 //   宽默认 240（配合 Grow() 为最小宽度）。
 // Spinner：8 滴清透玻璃水珠排成一圈，每滴下面压着一颗墨点；领头那滴最饱满、墨最浓，后面的一颗颗
@@ -30,6 +33,7 @@ public:
     Progress& ShowValue(bool show);
     Progress& Width(float w);
     Progress& AccentColor(lg::Color color);
+    Progress& CompleteWave(bool on);   // 到 100% 时放一遍达成波（默认开）
 
 protected:
     lg::Size Measure(lg::Size available, const lg::Theme& theme) override;
@@ -53,6 +57,9 @@ private:
     kit::Spring shown_{};          // 显示的值（0..1）
     float phase_ = 0.0f;           // 不确定：0..1 一遍
     bool drawn_ = false;           // 上一拍之后画过（滚出视口就停钟）
+    bool wave_on_ = true, armed_ = false;   // armed_：值离开过 100%，下次涨满时放达成波
+    float crest_ = -1.0f;          // 达成波 0..1（< 0 = 没在放）
+    float glow_ = 0.0f;            // 波过后的柔光 1 → 0
 };
 
 enum class SpinnerSize : uint8_t { Small, Medium, Large };   // 16 / 24 / 32

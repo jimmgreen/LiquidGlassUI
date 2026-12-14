@@ -483,6 +483,72 @@ static void TestSteps() {
     CHECK(st.Current() == 3 && got == 0);   // Current 不触发回调
     st.Next();
     CHECK(st.Current() == 3);               // 不越界
+    // 走完：Finish 不触发回调、全部 ✓；达成波放完即停（静止零开销）；之后 Prev 回到普通状态
+    rt::Theme moving = tree.GetTheme();
+    moving.motion_scale = 1.0f;
+    tree.SetTheme(moving);
+    for (int i = 0; i < 240 && tree.Animating(); ++i) tree.Tick(1.0f / 60.0f);
+    const int before = events;
+    st.Finish();
+    CHECK(st.Finished() && st.Current() == 3 && events == before && tree.Animating());
+    for (int i = 0; i < 30; ++i) tree.Tick(1.0f / 60.0f);
+    CHECK(tree.Animating());                // 波还在走
+    for (int i = 0; i < 400 && tree.Animating(); ++i) tree.Tick(1.0f / 60.0f);
+    CHECK(!tree.Animating() && st.Finished());
+    st.Prev();
+    CHECK(!st.Finished() && st.Current() == 2 && got == 2);
+}
+
+static void TestCompleteWave() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 200});
+    rt::Theme moving = tree.GetTheme();
+    moving.motion_scale = 1.0f;
+    tree.SetTheme(moving);
+    auto settle = [&] {
+        int n = 0;
+        while (tree.Animating() && n < 600) {
+            tree.Tick(1.0f / 60.0f);
+            ++n;
+        }
+        return n;
+    };
+    // 进度条：涨到 100% 才放一遍达成波（比单纯涨满多走约 1.5 s），之后静止；从 1 构造不放；关掉不放。
+    auto& col = tree.EmplaceRoot<rt::Column>();
+    auto& pr = col.Add<lg::Progress>(0.5f);
+    auto& full = col.Add<lg::Progress>(1.0f);
+    tree.Layout();
+    settle();
+    pr.Value(0.9f);
+    const int plain = settle();
+    pr.Value(1.0f);
+    const int wave = settle();
+    CHECK(!tree.Animating() && wave > plain + 60);
+    full.Value(1.0f);
+    CHECK(!tree.Animating());
+    pr.Value(0.9f);
+    settle();
+    pr.CompleteWave(false).Value(1.0f);
+    CHECK(settle() < wave - 60);
+    // 评分：亲手评到满分放满分波；代码 Value(5) 不放。
+    auto& rate = col.Add<lg::Rating>(3.0f);
+    tree.Layout();
+    settle();
+    rate.Focus();
+    CHECK(tree.KeyDown(0x27) && rate.Value() == 4.0f);
+    settle();
+    CHECK(tree.KeyDown(0x27) && rate.Value() == 5.0f);
+    const int top = settle();
+    CHECK(!tree.Animating());
+    // 同样 4 → 5，关掉满分波：少走一截（波前经过每颗珠时的回弹）
+    CHECK(tree.KeyDown(0x25) && rate.Value() == 4.0f);
+    settle();
+    rate.CompleteWave(false);
+    CHECK(tree.KeyDown(0x27) && rate.Value() == 5.0f);
+    const int plain_top = settle();
+    std::printf("  rating frames: wave %d, plain %d\n", top, plain_top);
+    CHECK(top > plain_top + 10);
 }
 
 static void TestDatePicker() {
@@ -939,6 +1005,8 @@ int main() {
     TestNavigationView();
     std::puts("Steps");
     TestSteps();
+    std::puts("CompleteWave");
+    TestCompleteWave();
     std::puts("DatePicker");
     TestDatePicker();
     std::puts("TeachingTip");

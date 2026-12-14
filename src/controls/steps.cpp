@@ -4,6 +4,7 @@
 #include "lg/Core.h"
 #include "lg/GlassPaint.h"
 #include "lg/Material.h"
+#include "crest.h"
 #include <algorithm>
 #include <cmath>
 
@@ -17,6 +18,12 @@ constexpr kit::SpringParam kHead{19.0f, 0.62f};
 constexpr kit::SpringParam kTail{8.5f, 0.92f};
 constexpr kit::SpringParam kCondense{16.0f, 0.55f};
 constexpr kit::SpringParam kHalo{5.0f, 1.0f};
+constexpr float kCrestTime = 1.1f;    // 达成波一遍（s）
+constexpr float kPop = 5.0f;          // 波前经过时给珠的凝出弹簧一脚
+float CrestLen(int count) noexcept { return std::max(1.6f, static_cast<float>(count) * 0.45f); }   // 色带长（步）
+float CrestFront(float t, int count) noexcept {
+    return -0.6f + (static_cast<float>(count - 1) + 0.6f + CrestLen(count)) * crest::EaseInOut(t);
+}
 
 lg::Color Fade(lg::Color c, float a) noexcept {
     c.a *= a;
@@ -48,6 +55,19 @@ Steps& Steps::Prev() {
     Go(current_ - 1, true);
     return *this;
 }
+Steps& Steps::Finish() {
+    if (steps_.empty() || finished_) return *this;
+    current_ = Count() - 1;
+    reached_ = current_;
+    finished_ = true;
+    popped_ = 0;
+    crest_ = MotionScale() > 0.0f ? 0.0f : -1.0f;
+    Animate();
+    Invalidate();
+    NotifyAutomation(rt::AutomationChange::Selection);
+    return *this;
+}
+
 Steps& Steps::Clickable(bool clickable) {
     clickable_ = clickable;
     Invalidate();
@@ -81,7 +101,9 @@ bool Steps::AutomationSelectIndex(int i) {
 void Steps::Go(int index, bool notify) {
     if (steps_.empty()) return;
     index = std::clamp(index, 0, Count() - 1);
-    if (index == current_) return;
+    if (index == current_ && !finished_) return;
+    finished_ = false;
+    crest_ = -1.0f;
     current_ = index;
     reached_ = std::max(reached_, current_);
     if (MotionScale() > 0.0f) halo_.Snap(1.0f);
@@ -193,6 +215,23 @@ bool Steps::TickMotion(float dt) {
         moving = tail_.Step(to, kTail, dt) || moving;
         moving = halo_.Step(0.0f, kHalo, dt) || moving;
     }
+    if (crest_ >= 0.0f) {
+        if (still) crest_ = -1.0f;
+        else {
+            crest_ += dt / kCrestTime;
+            const float front = crest_ >= 1.0f ? 1e9f : CrestFront(crest_, Count());
+            while (popped_ < Count() && front >= static_cast<float>(popped_)) {
+                steps_[static_cast<size_t>(popped_)].fill.v += kPop;   // 被波前经过：再鼓一下
+                ++popped_;
+            }
+            if (crest_ >= 1.0f) {
+                crest_ = -1.0f;
+                halo_.Snap(1.0f);   // 波到头：最后一颗泛一圈柔光
+            }
+            Invalidate();
+            moving = true;
+        }
+    }
     // 珠子跟着前头：前进时前头到哪颗凝到哪颗；退回时前头退过就化回凹坑（凹槽里的细流仍由尾巴慢慢收回），
     // 不会出现几颗实色珠同时写着步号、像都是“当前步”的一瞬。
     const float reach = head_.x;
@@ -225,7 +264,7 @@ void Steps::PaintText(lg::Painter& painter, const lg::Theme& theme, bool prepare
         const float f = std::clamp(s.fill.x, 0.0f, 1.15f);
         const float cover = kit::Smooth(0.35f, 0.75f, f);
         // 步号：走过的珠里画 ✓（在 Draw 里），这里只排当前和未到的
-        if (!(i < current_ && f > 0.5f)) {
+        if (!(Done(i) && f > 0.5f)) {
             s.num.Set(std::to_wstring(i + 1), 13.0f, type::kSemibold);
             const lg::Rect cell = CenterRect(x, cy, kNode * 0.5f, kNode * 0.5f);
             const lg::Point at = s.num.CenterIn(cell);
@@ -279,6 +318,10 @@ void Steps::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const float col = absolute_.w / std::max(1, Count());
     const float sep = kit::Smooth(0.0f, col * 1.4f, xh - xl);
     const float neck = kGroove * 0.5f * (1.0f - 0.55f * sep);
+    const crest::Palette pal = crest::From(accent);
+    const float unit = Count() > 1 ? X(1.0f) - X(0.0f) : 1.0f;
+    const float cfront = crest_ >= 0.0f ? CrestFront(crest_, Count()) : 0.0f;
+    const float clen = CrestLen(Count());
 
     // 凹槽只画在珠与珠之间（珠位是独立的凹坑），液体按段裁进去。
     for (int i = 0; i + 1 < Count(); ++i) {
@@ -288,7 +331,11 @@ void Steps::Draw(lg::Painter& painter, const lg::Theme& theme) {
         painter.FillRoundedRect(groove, kGroove * 0.5f, Fade(well, alpha));
         painter.DrawInnerLight(groove, kGroove * 0.5f, Fade(spec, alpha), Fade(shade, alpha));
         const float f0 = std::max(a, X(0.0f)), f1 = std::min(b, xl);
-        if (f1 > f0 + 0.5f) painter.FillRoundedRect({f0, cy - kGroove * 0.5f, f1 - f0, kGroove}, kGroove * 0.5f, Fade(accent, alpha));
+        if (f1 > f0 + 0.5f) {
+            const lg::Rect liquid{f0, cy - kGroove * 0.5f, f1 - f0, kGroove};
+            painter.FillRoundedRect(liquid, kGroove * 0.5f, Fade(accent, alpha));
+            if (crest_ >= 0.0f) crest::Band(painter, liquid, kGroove * 0.5f, X(cfront), clen * unit, pal, alpha);
+        }
         const float s0 = std::max(a, xl), s1 = std::min(b, xh);
         if (s1 > s0 + 0.5f) painter.FillRoundedRect({s0, cy - neck, s1 - s0, neck * 2.0f}, neck, Fade(accent, alpha));
     }
@@ -326,7 +373,13 @@ void Steps::Draw(lg::Painter& painter, const lg::Theme& theme) {
             const float r = R * (0.35f + 0.65f * f) * swell;
             const lg::Rect bead = CenterRect(x, cy, r, r);
             const float a = alpha * kit::Smooth(0.0f, 0.3f, f);
-            painter.FillRoundedRect(bead, r, Fade(accent, a));
+            // 达成波：珠的颜色按它在色带上的位置取
+            lg::Color tone = accent;
+            if (crest_ >= 0.0f) {
+                tone = crest::BeadTone(accent, pal, (cfront - static_cast<float>(i)) / clen);
+            }
+            mat.color = tone;
+            painter.FillRoundedRect(bead, r, Fade(tone, a));
             GlassPaint g;
             g.shape = {bead, r};
             g.material = mat;
@@ -338,7 +391,7 @@ void Steps::Draw(lg::Painter& painter, const lg::Theme& theme) {
             if (down || i == hot_) FillLight(g, bead, dark);
             PaintGlass(painter, *this, g);
         }
-        if (i < current_ && f > 0.5f) {
+        if (Done(i) && f > 0.5f) {
             const float ic = 15.0f * (0.7f + 0.3f * std::min(1.0f, f));
             DrawIcon(painter, lg::Icon::Check, CenterRect(x, cy, ic * 0.5f, ic * 0.5f),
                      Fade(white, kit::Smooth(0.5f, 0.85f, f) * alpha), 2.2f);

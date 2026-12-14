@@ -1366,7 +1366,7 @@ void PageSplitButton(lg::Window&, lg::Column& page) {
 void PageRating(lg::Window&, lg::Column& page) {
     using namespace lg;
     // Rating：水位经过一格时凝出一颗琥珀色实色玻璃珠，相邻满珠融出细颈。
-    auto& basic = Ex(page, L"Basic", L"Hover to preview; press the current value again to clear it.").Add<lg::Rating>(3.0f);
+    auto& basic = Ex(page, L"Basic", L"Hover to preview; press the current value again to clear it. A full score sends a wave of colour along the drops.").Add<lg::Rating>(3.0f);
     basic.OnChange([](float v) { GalleryToast((L"Rated " + std::to_wstring(static_cast<int>(v))).c_str()); });
     Ex(page, L"Half steps", L"Each drop can be half full.").Add<lg::Rating>(3.5f).AllowHalf(true);
     Ex(page, L"Read only", L"An average of 3.6: the last drop only partly condenses.").Add<lg::Rating>(3.6f).ReadOnly(true);
@@ -1727,7 +1727,7 @@ void PageDateReel(lg::Window& w, lg::Column& page) {
 void PageSteps(lg::Window&, lg::Column& page) {
     using namespace lg;
     // Steps：凹槽里的强调色液体从第一步流到当前步，走过的珠位凝成实色玻璃珠。
-    auto& wiz = Ex(page, L"Wizard", L"Next and Back pour the liquid along the groove; reached steps can be clicked.").Add<Column>();
+    auto& wiz = Ex(page, L"Wizard", L"Next and Back pour the liquid along the groove; reached steps can be clicked. Next on the last step finishes with a wave of colour.").Add<Column>();
     wiz.Spacing(20.0f).AlignCross(CrossAlign::Center);
     auto& steps = wiz.Add<lg::Steps>();
     steps.Width(640.0f).Clickable(true);
@@ -1741,7 +1741,16 @@ void PageSteps(lg::Window&, lg::Column& page) {
     nav.Spacing(10.0f);
     lg::Steps* sp = &steps;
     nav.Add<lg::Button>(L"Back").OnClick([sp]() { sp->Prev(); });
-    nav.Add<lg::Button>(L"Next").Tint(Color::Hex(0x2563EB)).OnClick([sp]() { sp->Next(); });
+    // 最后一步再点 Next：走完（全部 ✓ + 达成波）
+    nav.Add<lg::Button>(L"Next").Tint(Color::Hex(0x2563EB)).OnClick([sp]() {
+        if (sp->Finished()) return;
+        if (sp->Current() + 1 >= sp->Count()) {
+            sp->Finish();
+            GalleryToast(L"All steps done");
+        } else {
+            sp->Next();
+        }
+    });
     auto& more = Ex(page, L"Compact and tinted", L"Titles only; five steps in emerald, three already behind.").Add<Column>();
     more.Spacing(18.0f).AlignCross(CrossAlign::Start);
     auto& green = more.Add<lg::Steps>();
@@ -2263,7 +2272,7 @@ void PageToast(lg::Window& w, lg::Column& page) {
 
 void PageProgress(lg::Window&, lg::Column& page) {
     using namespace lg;
-    auto& det = Ex(page, L"Determinate", L"Solid at rest; a glass bead forms on the edge only while it fills.").Add<Row>();
+    auto& det = Ex(page, L"Determinate", L"Solid at rest; a glass bead forms on the edge only while it fills. At 100% a wave of colour runs through it.").Add<Row>();
     det.Spacing(20.0f).AlignCross(CrossAlign::End);
     auto& up = det.Add<lg::Progress>(0.35f).Label(L"Uploading").Width(320.0f);
     lg::Progress* upp = &up;
@@ -2271,6 +2280,8 @@ void PageProgress(lg::Window&, lg::Column& page) {
         const float v = upp->Value() + 0.15f;
         upp->Value(v > 1.001f ? 0.0f : std::min(1.0f, v));
     });
+    // 一下涨满：看达成波（再点 +15% 从 0 重来）
+    det.Add<lg::Button>(L"Finish", lg::GlassSize::Small).OnClick([upp]() { upp->Value(1.0f); });
     Ex(page, L"Indeterminate", L"Liquid pours in from the left, stretches, and drains out on the right.")
         .Add<lg::Progress>()
         .Label(L"Syncing")

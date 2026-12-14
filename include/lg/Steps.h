@@ -3,6 +3,9 @@
 //          往回退时液体沿原路收回；走过的珠位凝成强调色实色玻璃珠，里面一个白色 ✓
 //   当前   强调色实色玻璃珠，外圈一道柔光呼吸一次（只在到达时，静止零开销），里面是步号
 //   未到   淡凹坑 + 步号（黑 5% / 白 8%，与 Rating 的空位同一种）
+//   走完   Finish()：最后一颗也凝成 ✓，一道四色波（Sweep 的小号：pale 领头、light、强调色、deep 拖尾）
+//          从第一步流到最后一步，每颗珠被波前经过时鼓一下（约 1.1 s，只放一次；减少动态时不放）；
+//          之后 Current / Next / Prev 回到普通状态
 //   标题在珠下居中（13px，当前步加粗），说明在标题下（12px 淡色）；放不下时省略号
 //   Clickable(true) 时可以点到走到过的任一步（悬停的珠鼓起 1.06），没走到过的步不可点
 // 尺寸：珠 28，凹槽 4；高 28 + 标题行（+ 说明行）；宽 = Width(...)，否则可用宽（Bounded），再否则 560。静止零开销。
@@ -24,6 +27,8 @@ public:
     Steps& Current(int index);       // 不触发回调；带动画
     Steps& Next();                   // 触发回调
     Steps& Prev();                   // 触发回调
+    Steps& Finish();                 // 走完：所有步都 ✓ + 达成波（不触发回调）
+    bool Finished() const noexcept { return finished_; }
     Steps& Clickable(bool clickable);
     Steps& AccentColor(lg::Color color);
     Steps& Width(float width);       // 0 = 可用宽（Bounded），否则 560
@@ -60,12 +65,15 @@ private:
     int HitNode(lg::Point local) const;
     bool CanClick(int i) const noexcept;
     void Go(int index, bool notify);
+    bool Done(int i) const noexcept { return i < current_ || finished_; }   // 画 ✓
     bool HasDescriptions() const noexcept;
     void PaintText(lg::Painter& painter, const lg::Theme& theme, bool prepare);
 
     std::vector<Step> steps_;
     int current_ = 0, reached_ = 0, hot_ = -1, down_ = -1;   // reached_：走到过的最远一步
-    bool clickable_ = false, placed_ = false;
+    bool clickable_ = false, placed_ = false, finished_ = false;
+    float crest_ = -1.0f;              // 达成波 0..1（< 0 = 没在放）
+    int popped_ = 0;                   // 已被波前经过的珠数
     lg::Color accent_{0.0f, 0.0f, 0.0f, 0.0f};
     float width_ = 0.0f;
     kit::Spring head_{}, tail_{};      // 凹槽里液体的前头 / 尾巴（单位：步）

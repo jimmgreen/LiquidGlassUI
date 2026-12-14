@@ -4,6 +4,9 @@
 //   液面：一根弹簧（ω13 ζ0.66）推着“水位”沿珠位走，水位经过一格时那颗珠从 0.35 倍凝出、到满再回弹；
 //   相邻两颗满珠按 smooth-min 融出一道细颈（融合半径 = 间距 × 1.3），一排评分读起来像一串连着的水珠；
 //   小数值（只读展示 3.6）：最后一颗珠只凝到对应大小。悬停预览：水位跟着指针涨落，离开回到当前值。
+//   满分波：亲手评到满分（点、键盘、无障碍）的那一刻，一道四色波（Sweep 的小号：pale 领头、light、琥珀、
+//   deep 拖尾）从左到右流过这串珠子，每颗珠被波前经过时再鼓一下（约 1 s，只放一次；CompleteWave(false) 关；
+//   减少动态时不放；Value(...) 由代码设值不放）。
 //   珠 28（Small 22 / Large 36），间距 6；ReadOnly 时不响应指针与键盘；AllowClear：再点当前值清零。
 // Events: OnChange(float)
 // Keys: ← → 减 / 加一格（AllowHalf 时半格），Home / End 清零 / 满分
@@ -28,6 +31,7 @@ public:
     Rating& ReadOnly(bool read_only);
     Rating& AllowHalf(bool half);
     Rating& AllowClear(bool clear);
+    Rating& CompleteWave(bool on);   // 评到满分时放一遍满分波（默认开）
     Rating& OnChange(std::function<void(float)> fn) {
         change_ = std::move(fn);
         return *this;
@@ -64,6 +68,7 @@ private:
     float ValueAt(lg::Point local) const;          // 指针处的值（整格 / 半格）
     float Shown() const noexcept { return preview_ >= 0.0f ? preview_ : value_; }
     void Commit(float value);
+    float CrestFront() const noexcept;   // 满分波前沿（单位：珠，0 = 第一颗中心）
 
     float value_ = 0.0f, preview_ = -1.0f;
     int count_ = 5;
@@ -74,6 +79,9 @@ private:
     std::vector<kit::Spring> beads_;   // 每颗珠的凝出量（追水位，欠阻尼：到满回弹）
     bool placed_ = false;
     float down_value_ = -1.0f, hold_ = -1.0f;
+    bool wave_on_ = true;
+    float crest_ = -1.0f;          // 满分波 0..1（< 0 = 没在放）
+    int popped_ = 0;               // 已被波前经过（鼓过）的珠数
     std::function<void(float)> change_;
 };
 

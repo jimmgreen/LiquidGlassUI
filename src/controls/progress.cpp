@@ -2,6 +2,7 @@
 #include "lg/Progress.h"
 #include "lg/Type.h"
 #include "cap_glass.h"
+#include "crest.h"
 #include "lg/Core.h"
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,8 @@ constexpr kit::SpringParam kFill{12.0f, 1.0f};
 constexpr float kStretchPerSpeed = 0.9f;   // 每（轨道宽/s）拉长的比例
 constexpr float kStretchMax = 0.45f;
 constexpr float kBeadShowSpeed = 0.30f;   // 速度（轨道宽/s）到这里珠子完全凝出
+constexpr float kCrestTime = 1.05f;   // 达成波一遍（s）
+constexpr float kGlowTime = 0.5f;     // 波过后的柔光（s）
 
 float Smooth(float e0, float e1, float x) noexcept {
     const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
@@ -36,12 +39,19 @@ float EaseInOut(float t) noexcept { return t < 0.5f ? 4.0f * t * t * t : 1.0f - 
 
 // ---------------------------------------------------------------- Progress
 
-Progress::Progress(float value) : value_(std::clamp(value, 0.0f, 1.0f)) { shown_.Snap(value_); }
+Progress::Progress(float value) : value_(std::clamp(value, 0.0f, 1.0f)) {
+    shown_.Snap(value_);
+    armed_ = value_ < 1.0f;
+}
 
 Progress& Progress::Value(float value) {
     value = std::clamp(value, 0.0f, 1.0f);
     if (value == value_) return *this;
     value_ = value;
+    if (value_ < 1.0f) {
+        armed_ = true;
+        crest_ = -1.0f;   // 波没放完就退回去：收掉
+    }
     Animate();
     Invalidate();
     return *this;
@@ -71,6 +81,13 @@ Progress& Progress::ShowValue(bool show) {
 Progress& Progress::Width(float w) {
     width_ = std::max(40.0f, w);
     RelayoutParent();
+    return *this;
+}
+
+Progress& Progress::CompleteWave(bool on) {
+    wave_on_ = on;
+    if (!on) crest_ = -1.0f;
+    Invalidate();
     return *this;
 }
 
@@ -147,7 +164,7 @@ void Progress::Draw(lg::Painter& painter, const lg::Theme& theme) {
     }
     const lg::Rect fill{track.x + a * track.w, track.y, std::max(0.0f, (b - a) * track.w), track.h};
 
-    GlassOverlay layers[2];
+    GlassOverlay layers[3];
     int n = 0;
     // 不压裁剪：两段都是同半径圆角矩形，天然落在轨道内。
     painter.FillRoundedRect(track, r, WithAlpha(well, alpha));
@@ -169,15 +186,37 @@ void Progress::Draw(lg::Painter& painter, const lg::Theme& theme) {
     }
     if (indeterminate_) return;
 
+    // 达成波：色带画在液柱上（按液柱的圆角裁），液柱的月牙高光压在色带上面重画一遍。
+    const crest::Palette pal = crest::From(accent);
+    const float crest_len = std::max(64.0f, track.w * 0.55f);
+    const bool waving = crest_ >= 0.0f && fill.w > 0.1f;
+    const float front = waving ? track.x + (track.w + crest_len) * crest::EaseInOut(crest_) : 0.0f;
+    if (waving) {
+        const float fr = std::min(r, fill.w * 0.5f);
+        crest::Band(painter, fill, fr, front, crest_len, pal, alpha);
+        if (fill.w > track.h) painter.DrawInnerLight(fill, fr, lg::Color{1, 1, 1, 0.42f * alpha}, lg::Color{0, 0, 0, 0});
+        // 透镜里看到的色带：取波前后面最亮的那一截
+        const float l0 = std::max(fill.x, front - crest_len * 0.32f), l1 = std::min(fill.Right(), front);
+        if (l1 - l0 > 1.0f && n < 3) layers[n++] = {OverlayKind::Rect, {l0, track.y, l1 - l0, track.h}, r, pal.light};
+    }
+    if (glow_ > 0.0f) {
+        const float p = 1.0f - glow_;
+        painter.DrawGlow(track, r, WithAlpha(pal.light, 0.5f * glow_ * alpha), 0.6f + 0.8f * p);
+    }
+
     // 确定：静止时就是实色（进度条不能拖，不该挂把手）；值在涨时，前沿才凝出一颗玻璃珠把蓝色边沿弯折，
     // 速度越快越大、越拉长，弹簧停下时珠子缩小、淡掉 —— 跟网站控件“按住才变玻璃”同一个语法。
     const float speed = std::fabs(shown_.v);
-    const float show = Smooth(0.02f, kBeadShowSpeed, speed);
+    // 达成波时珠子骑在波前（起步凝出、落定前化掉），按波速拉长一点。
+    const float ride = waving ? Smooth(0.0f, 0.16f, crest_) * (1.0f - Smooth(0.72f, 0.96f, crest_)) : 0.0f;
+    const bool riding = ride > Smooth(0.02f, kBeadShowSpeed, speed);
+    const float show = riding ? ride : Smooth(0.02f, kBeadShowSpeed, speed);
     if (show <= 0.01f || b <= 0.0005f) return;
-    const float st = std::min(kStretchMax, speed * kStretchPerSpeed);
+    const float st = riding ? 0.22f * ride : std::min(kStretchMax, speed * kStretchPerSpeed);
     const float grow = 0.55f + 0.45f * show;
     cap::Spec s;
-    s.center = {track.x + b * track.w, track.y + track.h * 0.5f};
+    const float bead_x = riding ? std::clamp(front - crest_len * 0.06f, track.x, track.Right()) : track.x + b * track.w;
+    s.center = {bead_x, track.y + track.h * 0.5f};
     s.w = kBeadW * grow * (1.0f + st);
     s.h = kBeadH * grow / std::sqrt(1.0f + st);
     s.press = 0.0f;
@@ -198,6 +237,27 @@ bool Progress::TickMotion(float dt) {
     const bool still = MotionScale() <= 0.0f;
     if (still) shown_.Snap(value_);
     else moving = shown_.Step(value_, kFill, dt) || moving;
+    // 达成波：涨满（值到 1、液柱也到了）的那一刻放一遍；减少动态 / 关掉时不放。
+    if (armed_ && value_ >= 1.0f && !indeterminate_) {
+        if (still || !wave_on_) armed_ = false;
+        else if (shown_.x >= 0.985f) {
+            armed_ = false;
+            crest_ = 0.0f;
+        }
+    }
+    if (crest_ >= 0.0f) {
+        crest_ += dt / kCrestTime;
+        if (crest_ >= 1.0f) {
+            crest_ = -1.0f;
+            glow_ = 1.0f;
+        }
+        Invalidate();
+        moving = true;
+    } else if (glow_ > 0.0f) {
+        glow_ = std::max(0.0f, glow_ - dt / kGlowTime);
+        Invalidate();
+        moving = true;
+    }
     const bool drawn = drawn_;
     drawn_ = false;
     if (indeterminate_ && drawn && Visible()) {

@@ -2,6 +2,7 @@
 #include "lg/Rating.h"
 #include "lg/Type.h"
 #include "lg/Core.h"
+#include "crest.h"
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
@@ -14,6 +15,9 @@ constexpr kit::SpringParam kLevel{13.0f, 0.66f};
 constexpr kit::SpringParam kLevelPreview{20.0f, 0.74f};   // 悬停预览：水位跟手更紧（提交 / 键盘仍走 kLevel）
 constexpr kit::SpringParam kCondense{16.0f, 0.5f};
 constexpr lg::Color kAmber = lg::Color::Hex(0xF5A524);
+constexpr float kCrestTime = 1.0f;    // 满分波一遍（s）
+constexpr float kCrestLen = 2.6f;     // 色带长（珠）
+constexpr float kPop = 5.5f;          // 波前经过时给珠的凝出弹簧一脚（速度，1/s）
 
 lg::Color Fade(lg::Color c, float a) noexcept {
     c.a *= a;
@@ -98,11 +102,31 @@ void Rating::Commit(float value) {
     const float step = half_ ? 0.5f : 1.0f;
     value = std::clamp(std::round(value / step) * step, 0.0f, static_cast<float>(count_));
     if (value == value_) return;
+    const float was = value_;
     value_ = value;
+    const float full = static_cast<float>(count_);
+    if (value_ >= full && was < full && wave_on_ && count_ > 1 && MotionScale() > 0.0f) {
+        crest_ = 0.0f;
+        popped_ = 0;
+    } else if (value_ < full) {
+        crest_ = -1.0f;
+    }
     Animate();
     Invalidate();
     NotifyAutomation(rt::AutomationChange::Range);
     if (change_) change_(value_);
+}
+
+Rating& Rating::CompleteWave(bool on) {
+    wave_on_ = on;
+    if (!on) crest_ = -1.0f;
+    Invalidate();
+    return *this;
+}
+
+float Rating::CrestFront() const noexcept {
+    // 从第一颗左边一点起步，冲过最后一颗、整条色带都离开后结束。
+    return -0.8f + (static_cast<float>(count_) - 1.0f + 0.8f + kCrestLen) * crest::EaseInOut(crest_);
 }
 
 void Rating::Draw(lg::Painter& painter, const lg::Theme& theme) {
@@ -142,13 +166,20 @@ void Rating::Draw(lg::Painter& painter, const lg::Theme& theme) {
     }
     lg::Material mat = ResolveMaterial();
     mat.tinted = true;
-    mat.color = accent;
+    const crest::Palette pal = crest::From(accent);
+    const float front = crest_ >= 0.0f ? CrestFront() : 0.0f;
     for (int i = 0; i < count_; ++i) {
         const float s = amount[i];
         if (s <= 0.02f) continue;
         const float a = alpha * kit::Smooth(0.0f, 0.3f, s);
         const lg::Rect& r = rects[i];
-        painter.FillRoundedRect(r, r.h * 0.5f, Fade(accent, a));
+        // 满分波：珠的颜色按它在色带上的位置取（pale 领头 → 琥珀 → deep 拖尾，带外就是琥珀本色）
+        lg::Color tone = accent;
+        if (crest_ >= 0.0f) {
+            tone = crest::BeadTone(accent, pal, (front - static_cast<float>(i)) / kCrestLen);
+        }
+        mat.color = tone;
+        painter.FillRoundedRect(r, r.h * 0.5f, Fade(tone, a));
         GlassShape nb[2];
         int n = 0;
         for (int j : {i - 1, i + 1}) {
@@ -257,11 +288,23 @@ bool Rating::TickMotion(float dt) {
     bool moving = GlassOf::TickMotion(dt);
     const float target = Shown();
     if (MotionScale() <= 0.0f) {
+        crest_ = -1.0f;
         level_.Snap(target);
         for (int i = 0; i < count_; ++i) beads_[static_cast<size_t>(i)].Snap(std::clamp(target - i, 0.0f, 1.0f));
         return moving;
     }
     moving = level_.Step(target, preview_ >= 0.0f ? kLevelPreview : kLevel, dt) || moving;
+    if (crest_ >= 0.0f) {
+        crest_ += dt / kCrestTime;
+        const float front = crest_ >= 1.0f ? 1e9f : CrestFront();
+        while (popped_ < count_ && front >= static_cast<float>(popped_)) {
+            beads_[static_cast<size_t>(popped_)].v += kPop;   // 被波前经过：再鼓一下（欠阻尼回落）
+            ++popped_;
+        }
+        if (crest_ >= 1.0f) crest_ = -1.0f;
+        Invalidate();
+        moving = true;
+    }
     for (int i = 0; i < count_; ++i) {
         moving = beads_[static_cast<size_t>(i)].Step(std::clamp(level_.x - i, 0.0f, 1.0f), kCondense, dt) || moving;
     }
