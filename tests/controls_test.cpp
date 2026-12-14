@@ -602,6 +602,69 @@ static void TestChart() {
     CHECK(c.AxisMax() == 100.0);
 }
 
+static void TestKbd() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({600, 400});
+    // 键帽：“+”分键、空格分步、“Ctrl++”的末尾“+”是键本身；键高 24（Small 20）+ 裙边。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& col = host.Add<Column>();
+    col.AlignCross(CrossAlign::Start);
+    auto& a = col.Add<lg::Kbd>(L"Ctrl+Shift+K");
+    auto& b = col.Add<lg::Kbd>(L"Ctrl+K Ctrl+C");
+    auto& c = col.Add<lg::Kbd>(L"Ctrl++");
+    auto& d = col.Add<lg::Kbd>(L"Esc").Small(true);
+    tree.Layout();
+    CHECK(a.KeyCount() == 3 && b.KeyCount() == 4 && c.KeyCount() == 2 && d.KeyCount() == 1);
+    CHECK(a.Chord() == L"Ctrl+Shift+K");
+    CHECK(a.AbsoluteBounds().h == 28.0f && d.AbsoluteBounds().h == 24.0f);
+    CHECK(d.AbsoluteBounds().w >= 20.0f && b.AbsoluteBounds().w > a.AbsoluteBounds().w);
+    a.Keys(L"+");
+    CHECK(a.KeyCount() == 1);
+    a.Keys(L"  ");
+    CHECK(a.KeyCount() == 0);
+}
+
+static void TestFlyout() {
+    using namespace lg;
+    rt::Tree tree;
+    tree.SetClientSize({800, 600});
+    // 浮出面板：点按钮开、焦点进 InitialFocus、Esc / 点外面 / 再点按钮关；面板在按钮下方、宽按 Width。
+    auto& host = tree.EmplaceRoot<lg::GlassHost>();
+    auto& f = host.Add<lg::Flyout>(L"Share");
+    auto& first = f.Content().Add<lg::Button>(L"A");
+    auto& second = f.Content().Add<lg::Button>(L"B");
+    int opened = 0, closed = 0;
+    f.Title(L"Share").Width(300.0f).InitialFocus(second);
+    f.OnOpened([&] { ++opened; }).OnClosed([&] { ++closed; });
+    tree.Layout();
+    const Rect t = f.Trigger().AbsoluteBounds();
+    const Point mid{t.x + t.w * 0.5f, t.y + t.h * 0.5f};
+    CHECK(t.w > 0.0f && t.h > 0.0f && !f.IsOpen());
+    tree.MouseDown(mid, rt::kMouseLeft, rt::kMouseLeft);
+    tree.MouseUp(mid, 0, rt::kMouseLeft);
+    CHECK(f.IsOpen() && opened == 1 && second.HasFocus() && !first.HasFocus());
+    CHECK(f.Trigger().IsSelected());
+    CHECK(f.PaneBounds().w == 300.0f && f.PaneBounds().y >= t.y + t.h);
+    CHECK(tree.KeyDown(0x1b) && !f.IsOpen() && closed == 1 && !f.Trigger().IsSelected());
+    f.Open();
+    CHECK(f.IsOpen() && opened == 2);
+    tree.MouseDown({790.0f, 590.0f}, rt::kMouseLeft, rt::kMouseLeft);
+    tree.MouseUp({790.0f, 590.0f}, 0, rt::kMouseLeft);
+    CHECK(!f.IsOpen() && closed == 2);
+    f.Open();
+    // 打开时再点按钮：关上，不会在抬起时又打开
+    tree.MouseDown(mid, rt::kMouseLeft, rt::kMouseLeft);
+    tree.MouseUp(mid, 0, rt::kMouseLeft);
+    CHECK(!f.IsOpen() && closed == 3 && opened == 3);
+    f.Trigger().Visible(false);
+    tree.Layout();
+    f.ShowAt(host);
+    CHECK(f.IsOpen() && !f.Trigger().IsSelected());
+    f.Close();
+    CHECK(!f.IsOpen() && closed == 4);
+}
+
 static void TestAutoSuggest() {
     using namespace lg;
     rt::Tree tree;
@@ -854,6 +917,10 @@ int main() {
     TestTimeline();
     std::puts("Chart");
     TestChart();
+    std::puts("Kbd");
+    TestKbd();
+    std::puts("Flyout");
+    TestFlyout();
     std::printf("CONTROLS %s (%d checks, %d failures)\n", failures ? "FAIL" : "ALL PASS", checks, failures);
     return failures != 0;
 }

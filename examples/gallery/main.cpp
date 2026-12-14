@@ -1934,6 +1934,96 @@ void PagePopover(lg::Window& w, lg::Column& page) {
     }
 }
 
+void PageKbd(lg::Window& w, lg::Column& page) {
+    using namespace lg;
+    // Kbd：一排立起来的小玻璃键；按下绑定的快捷键时，键帽按先后顺序依次沉下去再弹起。
+    {
+        auto& f = Ex(page, L"Shortcuts", L"Press Ctrl+K, Ctrl+Shift+P or Ctrl+B on your keyboard: the matching keys go down in the order you pressed them.");
+        auto& list = f.Add<Column>();
+        list.Spacing(14.0f).AlignCross(CrossAlign::Stretch).MinSize(Size{440.0f, 0.0f});
+        lg::Window* wp = &w;
+        auto row = [&list](const wchar_t* label, const wchar_t* chord) -> lg::Kbd& {
+            auto& r = list.Add<Row>();
+            r.AlignCross(CrossAlign::Center);
+            r.Add<PageText>(label, 14.0f, 400);
+            r.Add<Spacer>().Grow(1.0f);
+            return r.Add<lg::Kbd>(chord);
+        };
+        row(L"Command palette", L"Ctrl+K").Bind(*wp, [] { GalleryToast(L"Command palette"); });
+        row(L"Show all commands", L"Ctrl+Shift+P").Bind(*wp, [] { GalleryToast(L"All commands"); });
+        row(L"Toggle sidebar", L"Ctrl+B").Bind(*wp, [] { GalleryToast(L"Sidebar toggled"); });
+        row(L"Comment line", L"Ctrl+K Ctrl+C");
+        row(L"Move line up", L"Alt+Up");
+    }
+    {
+        lg::Window* wp = &w;
+        auto& f = Ex(page, L"In a sentence", L"Small caps sit on the text line; Play presses every key on this card.");
+        auto& col = f.Add<Column>();
+        col.Spacing(22.0f).AlignCross(CrossAlign::Center);
+        auto& line = col.Add<Row>();
+        line.Spacing(8.0f).AlignCross(CrossAlign::Center);
+        std::vector<lg::Kbd*> caps;
+        line.Add<PageText>(L"Press", 14.0f, 400);
+        caps.push_back(&line.Add<lg::Kbd>(L"Ctrl+K").Small(true));
+        line.Add<PageText>(L"to search, or", 14.0f, 400);
+        caps.push_back(&line.Add<lg::Kbd>(L"Esc").Small(true));
+        line.Add<PageText>(L"to close.", 14.0f, 400);
+        auto& keys = col.Add<Row>();
+        keys.Spacing(12.0f).AlignCross(CrossAlign::Center);
+        for (const wchar_t* k : {L"Up", L"Down", L"Left", L"Right", L"Enter", L"Tab"}) caps.push_back(&keys.Add<lg::Kbd>(k));
+        caps.push_back(&keys.Add<lg::Kbd>(L"Ctrl+Z").AccentColor(Color::Hex(0x7C3AED)));
+        col.Add<lg::Button>(L"Play").Icon(lg::Icon::Play, false).OnClick([caps, wp]() {
+            for (size_t i = 0; i < caps.size(); ++i) {
+                lg::Kbd* k = caps[i];
+                lg::Later(*wp, 0.06f * static_cast<float>(i), [k]() { k->Tap(); });
+            }
+        });
+    }
+}
+
+void PageFlyout(lg::Window& w, lg::Column& page) {
+    using namespace lg;
+    (void)w;
+    // Flyout：一块磨砂玻璃从触发按钮里流出来，里面放任意控件；点外面、Esc、再点按钮都会流回去。
+    {
+        auto& stage = Ex(page, L"Share", L"Real controls in the pane: pick access, copy the link. Esc, a click outside or the button again closes it.").Add<GridStage>();
+        stage.Center(0.0f, 420.0f);
+        auto& fly = stage.Add<lg::Flyout>(L"Share");
+        fly.Trigger().Icon(lg::Icon::Share08, false);
+        fly.Title(L"Share \u201cSpring launch\u201d").Width(340.0f);
+        auto& c = fly.Content();
+        auto& link = c.Add<lg::Input>(L"Link");
+        link.Text(std::wstring_view(L"lumen.app/b/spring-launch"));
+        link.ReadOnly(true);
+        auto& access = c.Add<lg::RadioGroup>();
+        access.Item(L"Can view").Item(L"Can comment").Item(L"Can edit").Selected(0);
+        auto& actions = c.Add<Row>();
+        actions.Spacing(10.0f);
+        lg::Flyout* fp = &fly;
+        actions.Add<lg::Button>(L"Done").Grow().OnClick([fp]() { fp->Close(); });
+        actions.Add<lg::Button>(L"Copy link").Tint(tokens::kAccent).Grow().OnClick([fp]() {
+            fp->Close();
+            GalleryToast(L"Link copied");
+        });
+    }
+    {
+        auto& stage = Ex(page, L"From an icon", L"A round trigger; the pane flows out of the circle and keeps the page undimmed.").Add<GridStage>();
+        stage.Center(0.0f, 380.0f);
+        auto& fly = stage.Add<lg::Flyout>();
+        fly.Trigger().Text(L"").Icon(lg::Icon::FilterHorizontal);
+        fly.Title(L"Filter").Width(300.0f);
+        auto& c = fly.Content();
+        c.Add<lg::Slider>(0.0f, 500.0f, 180.0f).Label(L"Max price").Step(10.0f);
+        auto& size = c.Add<lg::RadioGroup>(std::initializer_list<std::wstring_view>{L"S", L"M", L"L", L"XL"}, 1);
+        size.Horizontal(true);
+        lg::Flyout* fp = &fly;
+        c.Add<lg::Button>(L"Apply").Tint(tokens::kAccent).OnClick([fp]() {
+            fp->Close();
+            GalleryToast(L"Filter applied");
+        });
+    }
+}
+
 void PageDialog(lg::Window& w, lg::Column& page) {
     using namespace lg;
     (void)w;
@@ -3234,12 +3324,14 @@ const PageSpec kPages[] = {
     {L"Overlays", L"dropdown-menu", L"Dropdown Menu", L"A menu that opens over its trigger.", PageDropdown},
     {nullptr, L"menu", L"Menu", L"The button's own glass grows into the menu.", PageMenu},
     {nullptr, L"popover", L"Popover", L"A small panel of choices anchored to a button.", PagePopover},
+    {nullptr, L"flyout", L"Flyout", L"A pane of frosted glass that pours out of its button and holds any controls.", PageFlyout},
     {nullptr, L"dialog", L"Dialog", L"The page dims and a glass panel springs up.", PageDialog},
     {nullptr, L"tooltip", L"Tooltip", L"A short label that fades in next to a control.", PageTooltip},
     {L"Feedback", L"toast", L"Toast", L"Notifications that stack and expand into a list.", PageToast},
     {nullptr, L"info-bar", L"Info Bar", L"A message that stays in the page until it is closed.", PageInfoBar},
     {nullptr, L"progress", L"Progress & Spinner", L"Show that work is happening, with or without a known end.", PageProgress},
     {L"Display", L"badge", L"Badge", L"A small running label stuck to the corner of things.", PageBadge},
+    {nullptr, L"kbd", L"Kbd", L"Shortcuts as little keys of glass that go down when you press them.", PageKbd},
     {nullptr, L"card", L"Card", L"A live glass surface over moving content.", PageCard},
     {nullptr, L"carousel", L"Carousel", L"Pictures in a rounded frame with glass floating over them.", PageCarousel},
     {nullptr, L"accordion", L"Accordion", L"Sections that open and close in place.", PageAccordion},

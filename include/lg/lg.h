@@ -57,6 +57,8 @@
 #include "Gauge.h"
 #include "Timeline.h"
 #include "Chart.h"
+#include "Kbd.h"
+#include "Flyout.h"
 #include "Avatar.h"
 #include "Chip.h"
 #include "ColorPicker.h"
