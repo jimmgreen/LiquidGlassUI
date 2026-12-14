@@ -943,9 +943,29 @@ void HostState::DrawSpill(ID2D1DeviceContext2* context, const D2D1_RECT_F& px, f
 }
 
 D2D1_RECT_F HostState::EndSpillFrame() {
-    spill_next = spill_now;
-    for (const Spill& e : spill_reg)
-        if (!Overlaps(e.px, frame_clip_px)) spill_next.push_back(e);   // 脏区外：没被重画，照旧
+    // 合并时去重：同一块玻璃一帧可能画两次（只留一份）；脏区外的旧条目若本帧其实重画过
+    // （控件的绘制范围含阴影外扩，玻璃本身不在脏区里也会被画到）就用新的，不再并存——
+    // 否则登记表里同一块发色玻璃越攒越多，邻居补画时被叠映好几遍，映色越来越浓、还带出脏区的直边。
+    spill_next.clear();
+    for (const Spill& n : spill_now) {
+        bool dup = false;
+        for (const Spill& x : spill_next)
+            if (NearRect(x.px, n.px, 0.75f)) {
+                dup = true;
+                break;
+            }
+        if (!dup) spill_next.push_back(n);
+    }
+    for (const Spill& e : spill_reg) {
+        if (Overlaps(e.px, frame_clip_px)) continue;   // 脏区内：本帧该画的都画了，以本帧为准
+        bool redrawn = false;                          // 脏区外：没被重画就照旧
+        for (const Spill& n : spill_now)
+            if (Overlaps(n.px, e.px)) {
+                redrawn = true;
+                break;
+            }
+        if (!redrawn) spill_next.push_back(e);
+    }
     D2D1_RECT_F dirty{};
     bool any = false;
     auto grow = [&](const Spill& e) {
