@@ -95,6 +95,23 @@ Segmented& Segmented::SizeClass(GlassSize size) {
     return *this;
 }
 
+Segmented& Segmented::Clear() {
+    items_.clear();
+    selected_ = 0;
+    hot_ = down_ = focus_ = -1;
+    placed_ = false;
+    RelayoutParent();
+    return *this;
+}
+
+Segmented& Segmented::LabelSize(float px) {
+    if (label_size_ != px) {
+        label_size_ = px;
+        RelayoutParent();
+    }
+    return *this;
+}
+
 Segmented& Segmented::FillWidth(bool fill) {
     fill_ = fill;
     RelayoutParent();
@@ -112,7 +129,7 @@ float Segmented::ItemH() const noexcept {
 
 lg::Size Segmented::Measure(lg::Size available, const lg::Theme&) {
     const float h = ItemH();
-    const float font = h >= 38.0f ? type::kBody : type::kCaption;
+    const float font = label_size_ > 0.0f ? label_size_ : h >= 38.0f ? type::kBody : type::kCaption;
     const float is = h >= 38.0f ? 16.0f : 14.0f;
     float cell = h;
     for (auto& e : items_) {

@@ -31,6 +31,8 @@ public:
     bool IsOn(int index) const noexcept;
     Segmented& SizeClass(GlassSize size);          // 分段高 Small 26 / Medium 30 / Large 38（轨道再加 6）
     Segmented& FillWidth(bool fill = true);        // 撑满父级宽度（分段平分）
+    Segmented& Clear();                            // 去掉全部分段（宿主换一组标签时重用同一个控件）
+    Segmented& LabelSize(float px);                // 标签字号（DIP）；0 = 按分段高取 Caption / Body
     Segmented& OnChange(std::function<void(int)> fn) {
         change_ = std::move(fn);
         return *this;
@@ -94,6 +96,7 @@ private:
     bool multiple_ = false, fill_ = false;
     GlassSize size_ = GlassSize::Medium;
     float natural_w_ = 0.0f;
+    float label_size_ = 0.0f;
     kit::Spring lo_{}, hi_{};          // 单选液滴左右边（本地 x）
     bool placed_ = false;
     int hot_ = -1, down_ = -1, focus_ = -1;
