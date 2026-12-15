@@ -21,6 +21,16 @@
 #include <new>
 #include <vector>
 
+namespace {
+// 叠层文字的区域名：用用户的区域（zh-CN 等），DirectWrite 才会给没有中文字形的叠层字体
+// 回退到对应语言的界面字体（微软雅黑）；空区域名会回退成宋体一类的字体。
+const wchar_t* OverlayLocale() {
+    static wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    static const bool ok = GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0;
+    return ok ? name : L"";
+}
+} // namespace
+
 namespace lg {
 namespace engine {
 
@@ -525,7 +535,7 @@ bool HostState::RenderUnder(Slot& slot, const GlassPaint& g, const D2D1_MATRIX_3
                 if (SUCCEEDED(dwrite->CreateTextFormat(family, collection,
                                                        static_cast<DWRITE_FONT_WEIGHT>(o.font_weight),
                                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                                       size_px, L"", &created))) {
+                                                       size_px, OverlayLocale(), &created))) {
                     created->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     created->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     created->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
