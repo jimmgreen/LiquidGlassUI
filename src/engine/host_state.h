@@ -144,6 +144,10 @@ struct HostState {
     D2D1_RECT_F frame_clip_px{};   // 本帧脏区（目标像素）
     float origin_x = 0.0f, origin_y = 0.0f;   // 宿主变换的平移（像素 → 窗口 DIP）
     bool spill_pending = false;
+    // 本帧的登记是否已在 DrawOverlay 合并。只用 GlassHost 做背景源、不走 DrawOverlay 的宿主
+    // （例如把控件逐个画进自己窗口的应用）由下一帧的 BeginFrame 补合并，否则 spill_reg 永远
+    // 是空的：先画的邻居拿不到后画的实色玻璃映来的颜色（并排按钮里的红色按钮映不到左边）。
+    bool spill_merged = true;
     lg::Rect spill_dirty{};        // 待补画（窗口 DIP）
     struct SpillStops {
         uint32_t key = 0;

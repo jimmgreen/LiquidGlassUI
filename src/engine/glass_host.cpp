@@ -189,6 +189,11 @@ void HostState::BeginFrame(ID2D1DeviceContext2* context, void* identity) {
         device = identity;
     }
     dc = context;
+    // 上一帧画过玻璃却没经过 DrawOverlay（宿主不走 GlassHost 的叠层）：在这里合并登记表，
+    // 这一帧先画的邻居就能拿到上一帧后画的实色玻璃的颜色。一块玻璃都没画的空帧不合并
+    // （同一帧里背景源被准备两次时，第二次不该把刚登记的发色玻璃当成“已消失”）。
+    if (!spill_merged && cursor > 0) EndSpillFrame();
+    spill_merged = false;
     cursor = 0;
     frame_ready = false;
     spill_now.clear();
@@ -1135,6 +1140,7 @@ void GlassHost::DrawOverlay(lg::Painter& painter, const lg::Theme& theme) {
     // 邻色映边：登记表有变化时，下一拍补画受影响的一圈（帧内先画的邻居拿的是上一帧的表）
     if (state_) {
         const D2D1_RECT_F d = state_->EndSpillFrame();
+        state_->spill_merged = true;
         if (d.right > d.left && d.bottom > d.top) {
             const float sc = std::max(0.01f, state_->scale);
             const lg::Rect r{(d.left - state_->origin_x) / sc, (d.top - state_->origin_y) / sc, (d.right - d.left) / sc,
