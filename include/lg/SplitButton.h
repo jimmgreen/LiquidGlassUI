@@ -28,6 +28,10 @@ public:
     SplitButton& Remember(bool remember);   // 选过的项成为主动作
     SplitButton& Accent(bool accent);
     SplitButton& Large(bool large);
+    // 强调色玻璃的颜色（Accent(true) 时生效；a = 0 用默认 tokens::kAccent）。
+    SplitButton& AccentColor(lg::Color color);
+    // 自定义高度（24..44 DIP，紧凑工具条用 30 / 32 / 34）；0 = 按 Large 取 36 / 44。
+    SplitButton& Height(float height);
     SplitButton& OnClick(std::function<void()> fn) { click_ = std::move(fn); return *this; }
     SplitButton& OnPick(std::function<void(int)> fn) { pick_ = std::move(fn); return *this; }
     const std::wstring& Label() const noexcept { return label_; }
@@ -61,7 +65,9 @@ private:
         lg::Icon icon = lg::Icon::None;
         std::function<void()> fn;
     };
-    float H() const noexcept { return large_ ? 44.0f : 36.0f; }
+    float H() const noexcept { return height_ > 0.0f ? height_ : large_ ? 44.0f : 36.0f; }
+    float TextSize() const noexcept { return large_ ? 15.0f : H() < 34.0f ? 13.0f : 14.0f; }
+    lg::Color AccentTone() const noexcept;
     void Lay();                       // 主钮 / 下拉珠的静止矩形（相对控件）
     int HalfAt(lg::Point local) const;   // 0 主钮，1 下拉，-1 外面
     lg::Rect HalfRect(int half) const;    // 带悬停 / 按下变形的绝对矩形
@@ -83,6 +89,8 @@ private:
     lg::Rect main_{}, drop_{};
     float natural_ = 0.0f;
     int menu_tone_ = 0;
+    lg::Color accent_color_{0.0f, 0.0f, 0.0f, 0.0f};   // a = 0: tokens::kAccent
+    float height_ = 0.0f;
     kit::Spring hx_[2]{}, hy_[2]{}, sink_[2]{}, flip_{}, lit_{};
 };
 

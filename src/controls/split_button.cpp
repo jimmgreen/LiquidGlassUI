@@ -66,6 +66,28 @@ SplitButton& SplitButton::Large(bool large) {
     return *this;
 }
 
+SplitButton& SplitButton::AccentColor(lg::Color color) {
+    if (color.r == accent_color_.r && color.g == accent_color_.g && color.b == accent_color_.b &&
+        color.a == accent_color_.a)
+        return *this;
+    accent_color_ = color;
+    Invalidate();
+    return *this;
+}
+
+SplitButton& SplitButton::Height(float height) {
+    const float h = height > 0.0f ? std::clamp(height, 24.0f, 44.0f) : 0.0f;
+    if (h == height_) return *this;
+    height_ = h;
+    RelayoutParent();
+    return *this;
+}
+
+lg::Color SplitButton::AccentTone() const noexcept {
+    if (accent_color_.a <= 0.0f) return tokens::kAccent;
+    return {accent_color_.r, accent_color_.g, accent_color_.b, 1.0f};
+}
+
 std::wstring SplitButton::AutomationName() const {
     return accessible_name_.empty() ? label_ : accessible_name_;
 }
@@ -117,7 +139,7 @@ void SplitButton::OpenMenu() {
 
 // ---- 布局 ----
 lg::Size SplitButton::Measure(lg::Size available, const lg::Theme&) {
-    run_.Set(label_, large_ ? 15.0f : 14.0f, type::kMedium);
+    run_.Set(label_, TextSize(), type::kMedium);
     const float icon = icon_ != lg::Icon::None ? (large_ ? 20.0f : 18.0f) + 8.0f : 0.0f;
     float main_w = std::ceil((large_ ? 18.0f : 16.0f) * 2.0f + icon + run_.Size().w);
     main_w = std::max(main_w, H() * 1.6f);
@@ -163,7 +185,7 @@ lg::Rect SplitButton::HalfRect(int half) const {
 }
 
 lg::Color SplitButton::Ink(const lg::Theme& theme) const {
-    lg::Color c = accent_ ? lg::Color{1.0f, 1.0f, 1.0f, 1.0f} : GlassInk(theme);
+    lg::Color c = accent_ && Enabled() ? lg::Color{1.0f, 1.0f, 1.0f, 1.0f} : GlassInk(theme);
     if (!Enabled()) c.a *= 0.52f;
     return c;
 }
@@ -259,7 +281,7 @@ bool SplitButton::TickMotion(float dt) {
 void SplitButton::Prepare(lg::Painter& painter, const lg::Theme& theme) {
     Lay();
     if (label_.empty()) return;
-    run_.Set(label_, large_ ? 15.0f : 14.0f, type::kMedium);
+    run_.Set(label_, TextSize(), type::kMedium);
     run_.Prepare(painter, TextAt(), Ink(theme), Surface(theme));
 }
 
@@ -270,13 +292,14 @@ void SplitButton::Draw(lg::Painter& painter, const lg::Theme& theme) {
     const float alpha = Enabled() ? 1.0f : 0.4f;
     const lg::Rect r[2] = {HalfRect(0), HalfRect(1)};
     lg::Material m = ResolveMaterial();
-    if (accent_) {
+    // 禁用的强调色钮：清透玻璃压在 40% 的强调色上（变淡），不再是满色的染色玻璃。
+    if (accent_ && Enabled()) {
         m.tinted = true;
-        m.color = tokens::kAccent;
+        m.color = AccentTone();
     }
     // 两半互为邻居：smooth-min 半径取缝的 3 倍左右，颈部收细但不断。
     for (int i = 0; i < 2; ++i) {
-        if (accent_) painter.FillRoundedRect(r[i], r[i].h * 0.5f, Fade(tokens::kAccent, alpha));
+        if (accent_) painter.FillRoundedRect(r[i], r[i].h * 0.5f, Fade(AccentTone(), alpha));
         const GlassShape nb{r[1 - i], r[1 - i].h * 0.5f};
         GlassPaint g;
         g.shape = {r[i], r[i].h * 0.5f};
