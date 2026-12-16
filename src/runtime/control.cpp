@@ -22,6 +22,7 @@ void Control::StealFrom(Control& o) noexcept {
     mouse_local_ = o.mouse_local_;
     style_ = std::move(o.style_);
     spotlight_enabled_ = std::exchange(o.spotlight_enabled_, false);
+    spotlight_deferred_ = std::exchange(o.spotlight_deferred_, false);
     bounds_ = o.bounds_;
     absolute_ = o.absolute_;
     desired_ = o.desired_;
@@ -135,6 +136,15 @@ Control& Control::Style(const ThemeOverride& o) {
     RelayoutParent();
     Invalidate();
     return *this;
+}
+
+void Control::DeferSpotlight(bool defer) {
+    if (spotlight_deferred_ == defer) return;
+    spotlight_deferred_ = defer;
+    if (!defer && spotlight_enabled_) {
+        Invalidate();
+        Animate();
+    }
 }
 
 Control& Control::Spotlight(bool enabled) {

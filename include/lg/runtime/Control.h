@@ -133,6 +133,8 @@ public:
     bool Spotlight() const noexcept { return spotlight_enabled_; }
     Control& Spotlight(bool enabled);
     bool SpotlightInside() const noexcept { return spotlight_inside_; }
+    // Keep tracking the pointer, but coalesce decorative repaints during input bursts.
+    void DeferSpotlight(bool defer);
     Point MouseLocal() const noexcept { return mouse_local_; }   // 最近一次指针位置（本控件局部 DIP）
     const std::wstring& AccessibleName() const noexcept { return accessible_name_; }
     Control& AccessibleHelp(std::wstring_view text) {
@@ -282,7 +284,8 @@ protected:
     Point mouse_local_{0.0f, 0.0f};
     bool spotlight_enabled_ = false;
     std::unique_ptr<ThemeOverride> style_;
-    bool spotlight_inside_ = false;   // 指针此刻在本控件范围内（仅 Spotlight 开启时维护）
+    bool spotlight_inside_ = false;
+    bool spotlight_deferred_ = false;   // 指针此刻在本控件范围内（仅 Spotlight 开启时维护）
     Rect bounds_;     // 相对父级
     Rect absolute_;   // Arrange 算出
     Size desired_;

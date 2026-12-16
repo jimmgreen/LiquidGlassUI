@@ -135,6 +135,8 @@ void FillBackdropConstants(lg::engine::ShaderConstants& c, const lg::ShaderParam
 } // namespace
 
 void HostState::ResetDevice() {
+    backdrop_valid = false;
+    backdrop = {};
     shader.Reset();
     place.Reset();
     flood.Reset();
@@ -178,8 +180,6 @@ void HostState::BeginFrame(ID2D1DeviceContext2* context, void* identity) {
     dc = context;
     cursor = 0;
     frame_ready = false;
-    sharp.Reset();
-    frost.Reset();
 }
 
 HostState::Slot* HostState::AcquireSlot() {
@@ -990,6 +990,7 @@ GlassHost& GlassHost::BackdropShader(const lg::ShaderParams& params) {
 }
 
 GlassHost& GlassHost::BackdropImage(std::wstring_view path) {
+    if (state_) state_->backdrop_valid = false;
     kind_ = BackdropKind::Image;
     image_path_ = std::wstring(path);
     image_data_.reset();
@@ -1032,6 +1033,7 @@ bool PaintShader(lg::Painter& painter, const lg::Rect& r, const lg::ShaderParams
 }
 
 GlassHost& GlassHost::BackdropImageData(std::shared_ptr<const std::vector<uint8_t>> encoded) {
+    if (state_) state_->backdrop_valid = false;
     kind_ = BackdropKind::Image;
     image_path_.clear();
     image_data_ = std::move(encoded);
@@ -1074,7 +1076,7 @@ GlassHost& GlassHost::BackdropPointer(bool enabled) {
 
 // 绘制时读一次指针（窗口在鼠标消息里写 mouse_local_ 并重绘）：换了位置就定新目标、按位移起风。
 void GlassHost::NotePointer() {
-    if (!pointer_ || !spotlight_inside_) return;
+    if (!pointer_ || !spotlight_inside_ || spotlight_deferred_) return;
     const lg::Rect& a = AbsoluteBounds();
     if (a.w < 1.0f || a.h < 1.0f) return;
     if (mouse_local_.x == ptr_seen_.x && mouse_local_.y == ptr_seen_.y) return;
@@ -1306,7 +1308,7 @@ bool GlassHost::OnAnimate(float dt_seconds) {
         Invalidate();
         if (!motion_ || kind_ != BackdropKind::Shader) return true;
     }
-    const bool wind = kind_ == BackdropKind::Shader && AnimatePointer(dt_seconds);
+    const bool wind = !spotlight_deferred_ && kind_ == BackdropKind::Shader && AnimatePointer(dt_seconds);
     if (wind) Invalidate();
     if (!motion_ || kind_ != BackdropKind::Shader) return base || wind;
     time_ += dt_seconds * std::max(0.0f, MotionScale());
@@ -1360,67 +1362,123 @@ void GlassHost::Draw(lg::Painter& painter, const lg::Theme& theme) {
         kind = BackdropKind::Color;
     }
 
+    HostState::BackdropKey key{};
+    key.kind = static_cast<int>(kind);
+    key.bounds = st.host_px;
+    key.scale = m._11;
+    key.sigma = std::max(0.5f, material_.frost_sigma * m._11 * 0.5f);
     if (kind == BackdropKind::Shader) {
-        lg::engine::ShaderConstants c{};
         lg::ShaderParams sp = shader_;
         if (pointer_) sp.center = ptr_;
-        FillBackdropConstants(c, sp, w, h, m._11, (motion_ || pointer_) ? time_ : shader_.time);
-        lg::engine::SetShaderConstants(st.shader.Get(), c);
-        st.place->SetInputEffect(0, st.shader.Get());
-        st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
-                           D2D1::Matrix3x2F::Translation(left, top));
-        Cache(st.place.Get());
-        st.place->GetOutput(&st.sharp);
+        FillBackdropConstants(key.constants, sp, w, h, m._11, (motion_ || pointer_) ? time_ : shader_.time);
     } else if (kind == BackdropKind::Image) {
-        const D2D1_SIZE_U is = st.image->GetPixelSize();
-        const float sc = std::max(w / std::max(1u, is.width), h / std::max(1u, is.height));
-        const float ox = left + (w - is.width * sc) * 0.5f;
-        const float oy = top + (h - is.height * sc) * 0.5f;
-        st.place->SetInput(0, st.image.Get());
-        st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE,
-                           D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-        st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
-                           D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy));
-        Cache(st.place.Get());
-        st.place->GetOutput(&st.sharp);
-        // 明暗面纱：叠在图片上、玻璃采样之前——折射 / 磨砂看到的与背景本身一致。
-        if (veil_.a > 0.001f) {
-            if (!st.veil_flood) dc->CreateEffect(CLSID_D2D1Flood, &st.veil_flood);
-            if (!st.veil_comp) dc->CreateEffect(CLSID_D2D1Composite, &st.veil_comp);
-            if (st.veil_flood && st.veil_comp) {
-                // 效果图管线是预乘 alpha：直接给 (1,1,1,.5) 会让 source-over 溢出成纯白。
-                st.veil_flood->SetValue(D2D1_FLOOD_PROP_COLOR, D2D1::Vector4F(veil_.r * veil_.a, veil_.g * veil_.a,
-                                                                               veil_.b * veil_.a, veil_.a));
-                st.veil_comp->SetInput(0, st.sharp.Get());
-                st.veil_comp->SetInputEffect(1, st.veil_flood.Get());
-                st.veil_comp->SetValue(D2D1_COMPOSITE_PROP_MODE, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                Cache(st.veil_comp.Get());
-                st.sharp.Reset();
-                st.veil_comp->GetOutput(&st.sharp);
+        key.image = st.image.Get();
+        key.tint = D2D1::Vector4F(veil_.r, veil_.g, veil_.b, veil_.a);
+    } else {
+        key.tint = D2D1::Vector4F(color_.r, color_.g, color_.b, color_.a);
+    }
+    const auto& prev = st.backdrop;
+    const bool reuse = CacheBackdrop() && st.backdrop_valid && st.sharp && st.frost &&
+        key.kind == prev.kind && key.image == prev.image && key.scale == prev.scale && key.sigma == prev.sigma &&
+        std::memcmp(&key.bounds, &prev.bounds, sizeof key.bounds) == 0 &&
+        std::memcmp(&key.tint, &prev.tint, sizeof key.tint) == 0 &&
+        (kind != BackdropKind::Shader || std::memcmp(&key.constants, &prev.constants, sizeof key.constants) == 0);
+    const bool pointerMotion = kind == BackdropKind::Shader && st.backdrop_valid &&
+        (key.constants.time != prev.constants.time || key.constants.center[0] != prev.constants.center[0] ||
+         key.constants.center[1] != prev.constants.center[1]);
+    if (!reuse) {
+        st.sharp.Reset();
+        st.frost.Reset();
+        st.backdrop_valid = false;
+        bool configured = true;
+        if (kind == BackdropKind::Shader) {
+            configured = lg::engine::SetShaderConstants(st.shader.Get(), key.constants);
+            st.place->SetInputEffect(0, st.shader.Get());
+            st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
+                               D2D1::Matrix3x2F::Translation(left, top));
+            Cache(st.place.Get());
+            st.place->GetOutput(&st.sharp);
+        } else if (kind == BackdropKind::Image) {
+            const D2D1_SIZE_U is = st.image->GetPixelSize();
+            const float sc = std::max(w / std::max(1u, is.width), h / std::max(1u, is.height));
+            const float ox = left + (w - is.width * sc) * 0.5f;
+            const float oy = top + (h - is.height * sc) * 0.5f;
+            st.place->SetInput(0, st.image.Get());
+            st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE,
+                               D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            st.place->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
+                               D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy));
+            Cache(st.place.Get());
+            st.place->GetOutput(&st.sharp);
+            // 明暗面纱：叠在图片上、玻璃采样之前——折射 / 磨砂看到的与背景本身一致。
+            if (veil_.a > 0.001f) {
+                if (!st.veil_flood) dc->CreateEffect(CLSID_D2D1Flood, &st.veil_flood);
+                if (!st.veil_comp) dc->CreateEffect(CLSID_D2D1Composite, &st.veil_comp);
+                configured = st.veil_flood && st.veil_comp;
+                if (configured) {
+                    // 效果图管线是预乘 alpha：直接给 (1,1,1,.5) 会让 source-over 溢出成纯白。
+                    st.veil_flood->SetValue(D2D1_FLOOD_PROP_COLOR, D2D1::Vector4F(veil_.r * veil_.a, veil_.g * veil_.a,
+                                                                                   veil_.b * veil_.a, veil_.a));
+                    st.veil_comp->SetInput(0, st.sharp.Get());
+                    st.veil_comp->SetInputEffect(1, st.veil_flood.Get());
+                    st.veil_comp->SetValue(D2D1_COMPOSITE_PROP_MODE, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    Cache(st.veil_comp.Get());
+                    st.sharp.Reset();
+                    st.veil_comp->GetOutput(&st.sharp);
+                }
+            }
+        } else {
+            if (!st.flood) dc->CreateEffect(CLSID_D2D1Flood, &st.flood);
+            if (st.flood) {
+                st.flood->SetValue(D2D1_FLOOD_PROP_COLOR,
+                                   D2D1::Vector4F(color_.r, color_.g, color_.b, color_.a));
+                st.flood->GetOutput(&st.sharp);
             }
         }
-    } else {
-        if (!st.flood) dc->CreateEffect(CLSID_D2D1Flood, &st.flood);
-        if (st.flood) {
-            st.flood->SetValue(D2D1_FLOOD_PROP_COLOR,
-                               D2D1::Vector4F(color_.r, color_.g, color_.b, color_.a));
-            st.flood->GetOutput(&st.sharp);
-        }
-    }
 
-    // 磨砂：对锐利背景做高斯模糊（D2D 只计算玻璃实际请求的区域）。
-    if (st.sharp) {
-        if (!st.blur) dc->CreateEffect(CLSID_D2D1GaussianBlur, &st.blur);
-        if (st.blur) {
-            st.blur->SetInput(0, st.sharp.Get());
-            st.frost_sd_px = std::max(0.5f, material_.frost_sigma * m._11 * 0.5f);
-            st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, st.frost_sd_px);
-            st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
-            st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
-                              D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
-            Cache(st.blur.Get());
-            st.blur->GetOutput(&st.frost);
+        // 磨砂：对锐利背景做高斯模糊（D2D 只计算玻璃实际请求的区域）。
+        if (st.sharp) {
+            if (!st.blur) dc->CreateEffect(CLSID_D2D1GaussianBlur, &st.blur);
+            if (st.blur) {
+                st.blur->SetInput(0, st.sharp.Get());
+                st.frost_sd_px = key.sigma;
+                st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, st.frost_sd_px);
+                st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+                st.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+                                  D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
+                // Large hosts would retain an additional window-sized blurred surface.
+                // Let Direct2D evaluate the regions sampled by glass controls instead.
+                if (w * h > 4.f * 1024 * 1024) st.blur->SetValue(D2D1_PROPERTY_CACHED, FALSE);
+                else Cache(st.blur.Get());
+                st.blur->GetOutput(&st.frost);
+            }
         }
+        st.backdrop = key;
+        st.backdrop_valid = configured && st.sharp && st.frost;
+    }
+    static const bool traceBackdrop = GetEnvironmentVariableW(L"LPDF_GLASS_TRACE", nullptr, 0) != 0;
+    if (traceBackdrop) {
+        struct Stats {
+            struct Frame { LONGLONG qpc; bool motion; } frames[4096];
+            unsigned hits = 0, misses = 0;
+            ~Stats() {
+                FILE* f = nullptr;
+                if (!fopen_s(&f, "glass-reuse.txt", "w")) { fprintf(f, "%u %u\n", hits, misses); fclose(f); }
+                if (!fopen_s(&f, "glass-frames.csv", "w")) {
+                    fprintf(f, "qpc,motion\n");
+                    for (unsigned i=0; i<4096 && i<hits+misses; ++i)
+                        fprintf(f, "%lld,%d\n", frames[i].qpc, int(frames[i].motion));
+                    fclose(f);
+                }
+            }
+        };
+        static Stats stats;
+        const unsigned index = stats.hits + stats.misses;
+        if (index < 4096) {
+            LARGE_INTEGER qpc{}; QueryPerformanceCounter(&qpc);
+            stats.frames[index] = {qpc.QuadPart, pointerMotion};
+        }
+        if (reuse) ++stats.hits; else ++stats.misses;
     }
 
     // 画背景本身

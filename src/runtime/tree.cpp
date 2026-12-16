@@ -256,7 +256,7 @@ void Tree::UpdateSpotlight(Control* target, Point p, bool inside) {
         for (int i = 0; i < n; ++i) still |= now[i] == old;
         if (!still && old->spotlight_inside_) {
             old->spotlight_inside_ = false;
-            old->Invalidate();
+            if (!old->spotlight_deferred_) old->Invalidate();
         }
     }
     spot_.assign(now, now + n);
@@ -264,7 +264,7 @@ void Tree::UpdateSpotlight(Control* target, Point p, bool inside) {
         Control* c = now[i];
         c->mouse_local_ = ToLocal(c, p);
         c->spotlight_inside_ = true;
-        c->Invalidate();
+        if (!c->spotlight_deferred_) c->Invalidate();
     }
 }
 

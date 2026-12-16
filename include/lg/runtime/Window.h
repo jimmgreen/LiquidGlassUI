@@ -209,6 +209,7 @@ private:
     uint32_t dpi_ = 96;
     uint32_t px_w_ = 0, px_h_ = 0;
     bool full_present_ = true;       // 下一帧整屏呈现（新缓冲 / 重建后）
+    bool interactive_move_ = false;  // WM_ENTERSIZEMOVE 到 WM_EXITSIZEMOVE：避免同步呈现阻塞拖动
     bool tracking_leave_ = false;
     bool nc_tracking_ = false;
     bool warp_ = false;

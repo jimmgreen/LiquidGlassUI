@@ -33,10 +33,16 @@ struct HostState {
     std::wstring image_loaded;
     bool image_failed = false;
     bool shader_failed = false;
-    bool shader_constants_valid = false;
-    ShaderConstants shader_constants{};
-    bool shader_placed = false;
-    D2D1_POINT_2F shader_origin{};
+    // Direct2D invalidates cached outputs on SetInput/SetValue, even when identical.
+    struct BackdropKey {
+        ShaderConstants constants{};
+        D2D1_RECT_F bounds{};
+        D2D1_VECTOR_4F tint{};
+        ID2D1Bitmap1* image = nullptr; // place holds a reference until replaced
+        float scale = 0.f, sigma = 0.f;
+        int kind = -1;
+    } backdrop;
+    bool backdrop_valid = false;
 
     ComPtr<ID2D1Image> sharp;       // 当前帧锐利背景（目标像素空间）
     ComPtr<ID2D1Image> frost;       // 当前帧磨砂背景

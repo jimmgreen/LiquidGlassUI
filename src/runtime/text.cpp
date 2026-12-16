@@ -71,7 +71,10 @@ IDWriteFontCollection1* Collection() {
     if (!s.factory) return nullptr;
     ComPtr<IDWriteFontSetBuilder1> builder;
     ComPtr<IDWriteFontSet> system, set;
-    if (SUCCEEDED(s.factory->CreateFontSetBuilder(&builder)) && SUCCEEDED(s.factory->GetSystemFontSet(&system))) {
+    // With no private fonts, wrap the system set directly instead of copying every face.
+    const bool have_system = SUCCEEDED(s.factory->GetSystemFontSet(&system));
+    if (have_system && s.files.empty()) s.factory->CreateFontCollectionFromFontSet(system.Get(), &s.collection);
+    if (!s.collection && have_system && SUCCEEDED(s.factory->CreateFontSetBuilder(&builder))) {
         builder->AddFontSet(system.Get());
         for (const std::wstring& path : s.files) {
             ComPtr<IDWriteFontFile> file;
