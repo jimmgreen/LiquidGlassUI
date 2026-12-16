@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <cstdio>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -965,10 +966,12 @@ bool Window::RenderFrame() {
     const int64_t now = Now();
     const float dt = last_tick_ ? static_cast<float>(std::clamp(TickSeconds(now - last_tick_), 0.0, 0.05)) : 1.0f / 60.0f;
     last_tick_ = (Animating() || !frame_fns_.empty()) ? now : 0;
+    const bool layoutPending = NeedsLayout();
     RunFrameCallbacks(dt);
     if (!hwnd_ || !gpu_) return false;
     if (Animating()) Tick(dt);
     if (!hwnd_ || !gpu_) return false;
+    const bool relayout = layoutPending || NeedsLayout();
     Layout();
     std::vector<Rect> dirty = TakeDirty();
     if (full_present_) dirty.assign(1, Rect{0.0f, 0.0f, ClientSize().w, ClientSize().h});
@@ -983,6 +986,9 @@ bool Window::RenderFrame() {
     if (r <= l || b <= t) return true;
     const Rect clip{l / scale_, t / scale_, (r - l) / scale_, (b - t) / scale_};
 
+    static const bool tracePaint = GetEnvironmentVariableW(L"LPDF_GLASS_TRACE", nullptr, 0) != 0;
+    LARGE_INTEGER begin{}, painted{};
+    if (tracePaint) QueryPerformanceCounter(&begin);
     ID2D1DeviceContext2* dc = gpu_->dc.Get();
     dc->BeginDraw();
     painter_->BeginFrame(dc, scale_);
@@ -1005,7 +1011,35 @@ bool Window::RenderFrame() {
         pp.DirtyRectsCount = 1;
         pp.pDirtyRects = &rect;
     }
-    hr = gpu_->swap->Present1(1, 0, &pp);
+    // WM_ENTERSIZEMOVE runs a nested modal loop. Do not make it wait for v-sync:
+    // a blocking present here starves incoming pointer/move messages on slower GPUs.
+    if (tracePaint) QueryPerformanceCounter(&painted);
+    hr = gpu_->swap->Present1(interactive_move_ ? 0u : 1u, 0, &pp);
+    if (tracePaint && SUCCEEDED(hr) && !options_.popup) {
+        LARGE_INTEGER end{}; QueryPerformanceCounter(&end);
+        // CPU submission and Present wall time, not GPU timestamps. Flush only at exit.
+        struct Trace {
+            struct Row { LONGLONG start, draw, present; double area; const char* cause; } rows[4096];
+            unsigned size = 0;
+            ~Trace() {
+                FILE* f = nullptr;
+                if (fopen_s(&f, "window-paint.csv", "w")) return;
+                LARGE_INTEGER freq{}; QueryPerformanceFrequency(&freq);
+                const double ms = 1000.0 / freq.QuadPart;
+                fprintf(f, "qpc,drawMs,presentMs,dirtyPct,cause\n");
+                for (unsigned i = 0; i < size; ++i) {
+                    const auto& v = rows[i];
+                    fprintf(f, "%lld,%.4f,%.4f,%.2f,%s\n", v.start, v.draw * ms, v.present * ms, v.area, v.cause);
+                }
+                fclose(f);
+            }
+        };
+        static Trace trace;
+        const char* cause = full_present_ ? "swap" : relayout ? "layout" : !full ? "partial" :
+                            dirty.size() > 1 ? "union" : "whole";
+        if (trace.size < 4096) trace.rows[trace.size++] = {begin.QuadPart, painted.QuadPart - begin.QuadPart,
+            end.QuadPart - painted.QuadPart, 100.0 * (r-l) * (b-t) / (double(px_w_) * px_h_), cause};
+    }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         DiscardDevice();
         HostInvalidate({});
@@ -1152,8 +1186,11 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         px_w_ = LOWORD(lp);
         px_h_ = HIWORD(lp);
         SetClientSize({px_w_ / scale_, px_h_ / scale_});
-        ResizeBuffers();
         full_present_ = true;
+        // Creation can send several WM_SIZE messages before the root has any content.
+        // Preserve the final pixel size and let the first visible paint allocate the swap chain.
+        if (!gpu_ && !options_.popup && !IsWindowVisible(hwnd)) return 0;
+        ResizeBuffers();
         if (App::Hosted()) {
             backdrop_dirty_ = backdrop_.enabled;
             ScheduleHostedFrame();
@@ -1202,10 +1239,12 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         return 0;
     }
     case WM_ENTERSIZEMOVE:
-        if (!App::Hosted()) SetTimer(hwnd, kSizeMoveTimer, 16, nullptr);
+        interactive_move_ = true;
+        if (!App::Hosted()) SetTimer(hwnd, kSizeMoveTimer, 16, nullptr);   // 模态拖动循环里继续推动画
         return 0;
     case WM_EXITSIZEMOVE:
         KillTimer(hwnd, kSizeMoveTimer);
+        interactive_move_ = false;
         return 0;
     case WM_TIMER:
         if (wp == kFrameTimer && App::Hosted()) {
