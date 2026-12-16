@@ -63,7 +63,7 @@ Segmented& Segmented::Multiple(bool multiple) {
 
 Segmented& Segmented::Select(int index) {
     if (items_.empty()) return *this;
-    index = std::clamp(index, 0, static_cast<int>(items_.size()) - 1);
+    index = !multiple_ && index < 0 ? -1 : std::clamp(index, 0, static_cast<int>(items_.size()) - 1);
     selected_ = index;
     if (multiple_) {
         for (size_t i = 0; i < items_.size(); ++i) {
@@ -74,6 +74,67 @@ Segmented& Segmented::Select(int index) {
     placed_ = false;   // 程序设置：直接到位
     Invalidate();
     return *this;
+}
+
+Segmented& Segmented::Glide(int index) {
+    if (multiple_ || items_.empty()) return Select(index);
+    index = index < 0 ? -1 : std::clamp(index, 0, static_cast<int>(items_.size()) - 1);
+    if (index == selected_) return *this;
+    // 从“都不选”出来、或换成都不选：液滴直接在新位置（或消失），不从无处流过来。
+    if (selected_ < 0 || index < 0 || MotionScale() <= 0.0f) placed_ = false;
+    selected_ = index;
+    Animate();
+    Invalidate();
+    return *this;
+}
+
+Segmented& Segmented::ItemWeight(int index, float weight) {
+    if (index < 0 || index >= static_cast<int>(items_.size())) return *this;
+    items_[static_cast<size_t>(index)].weight = weight > 0.0f ? weight : 1.0f;
+    RelayoutParent();
+    return *this;
+}
+
+Segmented& Segmented::ItemEnabled(int index, bool enabled) {
+    if (index < 0 || index >= static_cast<int>(items_.size())) return *this;
+    Entry& e = items_[static_cast<size_t>(index)];
+    if (e.enabled == enabled) return *this;
+    e.enabled = enabled;
+    if (!enabled && hot_ == index) hot_ = -1;
+    Invalidate();
+    return *this;
+}
+
+Segmented& Segmented::ItemInk(int index, lg::Color ink) {
+    if (index < 0 || index >= static_cast<int>(items_.size())) return *this;
+    items_[static_cast<size_t>(index)].ink = ink;
+    Invalidate();
+    return *this;
+}
+
+Segmented& Segmented::ItemBadge(int index, std::wstring_view text, lg::Color tint) {
+    if (index < 0 || index >= static_cast<int>(items_.size())) return *this;
+    Entry& e = items_[static_cast<size_t>(index)];
+    if (e.badge == text && e.badge_tint.r == tint.r && e.badge_tint.g == tint.g && e.badge_tint.b == tint.b &&
+        e.badge_tint.a == tint.a)
+        return *this;
+    e.badge.assign(text);
+    e.badge_tint = tint;
+    RelayoutParent();
+    Invalidate();
+    return *this;
+}
+
+float Segmented::BadgeW(const Entry& e) {
+    if (e.badge.empty() || e.icon_only) return 0.0f;
+    return 6.0f + std::max(18.0f, e.badge_run.Size().w + 10.0f);
+}
+
+int Segmented::StepEnabled(int from, int step) const {
+    const int n = static_cast<int>(items_.size());
+    for (int i = from + step; i >= 0 && i < n; i += step)
+        if (items_[static_cast<size_t>(i)].enabled) return i;
+    return from;
 }
 
 Segmented& Segmented::Toggle(int index, bool on) {
@@ -131,13 +192,16 @@ lg::Size Segmented::Measure(lg::Size available, const lg::Theme&) {
     const float h = ItemH();
     const float font = label_size_ > 0.0f ? label_size_ : h >= 38.0f ? type::kBody : type::kCaption;
     const float is = h >= 38.0f ? 16.0f : 14.0f;
-    float cell = h;
+    // 每单位权重的宽：最挤的那一项说了算。
+    float unit = 0.0f, total = 0.0f;
     for (auto& e : items_) {
         e.run.Set(e.icon_only ? std::wstring_view{} : std::wstring_view(e.text), font, 500);
-        const float content = e.icon_only ? is : (e.icon != lg::Icon::None ? is + 6.0f : 0.0f) + e.run.Size().w;
-        cell = std::max(cell, e.icon_only ? h : content + kTextPad * 2.0f);
+        e.badge_run.Set(e.badge, std::max(9.0f, font - 1.5f), 600);
+        const float content = e.icon_only ? is : (e.icon != lg::Icon::None ? is + 6.0f : 0.0f) + e.run.Size().w + BadgeW(e);
+        unit = std::max(unit, std::max(h, e.icon_only ? h : content + kTextPad * 2.0f) / e.weight);
+        total += e.weight;
     }
-    natural_w_ = cell * static_cast<float>(items_.size()) + Pad() * 2.0f + kMargin * 2.0f;
+    natural_w_ = unit * total + Pad() * 2.0f + kMargin * 2.0f;
     float w = natural_w_;
     if (fill_ && available.w > 0.0f && available.w < 1e6f) w = std::max(w, available.w);
     return {w, h + Pad() * 2.0f + kMargin * 2.0f};
@@ -151,12 +215,18 @@ void Segmented::Arrange(const lg::Rect& absolute) {
 void Segmented::Layout() {
     if (items_.empty()) return;
     const float inner = std::max(0.0f, absolute_.w - kMargin * 2.0f - Pad() * 2.0f);
-    const float cell = inner / static_cast<float>(items_.size());
-    for (size_t i = 0; i < items_.size(); ++i) {
-        items_[i].x = kMargin + Pad() + cell * static_cast<float>(i);
-        items_[i].w = cell;
+    float total = 0.0f;
+    for (const auto& e : items_) total += e.weight;
+    float x = kMargin + Pad();
+    for (auto& e : items_) {
+        e.x = x;
+        e.w = inner * e.weight / std::max(1e-3f, total);
+        x += e.w;
     }
-    if (!placed_ && cell > 0.0f) {
+    const float cell = inner / static_cast<float>(items_.size());
+    if (selected_ < 0 && !multiple_) {
+        placed_ = false;   // 没有液滴；选中时直接出现在那一项
+    } else if (!placed_ && cell > 0.0f) {
         const Entry& s = items_[static_cast<size_t>(std::clamp(selected_, 0, static_cast<int>(items_.size()) - 1))];
         lo_.Snap(s.x);
         hi_.Snap(s.x + s.w);
@@ -168,15 +238,15 @@ int Segmented::HitIndex(lg::Point local) const {
     if (local.y < kMargin - 2.0f || local.y > absolute_.h - kMargin + 2.0f) return -1;
     for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
         const Entry& e = items_[static_cast<size_t>(i)];
-        if (local.x >= e.x && local.x < e.x + e.w) return i;
+        if (local.x >= e.x && local.x < e.x + e.w) return e.enabled ? i : -1;
     }
     return -1;
 }
 
 void Segmented::Commit(int index) {
     if (index < 0 || index >= static_cast<int>(items_.size()) || index == selected_) return;
+    if (selected_ < 0 || MotionScale() <= 0.0f) placed_ = false;   // 从“都不选”出来：液滴直接出现
     selected_ = index;
-    if (MotionScale() <= 0.0f) placed_ = false;
     Animate();
     Invalidate();
     if (change_) change_(selected_);
@@ -195,39 +265,53 @@ void Segmented::FlipItem(int index) {
 float Segmented::Coverage(size_t i) const {
     const Entry& e = items_[i];
     if (multiple_) return Clamp01(e.grow.x);
+    if (selected_ < 0) return 0.0f;
     const float l = std::max(lo_.x, e.x), r = std::min(hi_.x, e.x + e.w);
     return Clamp01((r - l) / std::max(1.0f, e.w));
 }
 
-lg::Color Segmented::Ink(const lg::Theme& theme, float sel) const {
+lg::Color Segmented::Ink(const lg::Theme& theme, float sel, const Entry* item) const {
     const bool dark = IsDarkTheme(theme);
     const lg::Color fg = dark ? lg::Color{1, 1, 1, 1} : neutral::k900;
     const lg::Color mu = dark ? neutral::k400 : neutral::k500;
     lg::Color c{kit::Lerp(mu.r, fg.r, sel), kit::Lerp(mu.g, fg.g, sel), kit::Lerp(mu.b, fg.b, sel), 1.0f};
-    if (!CanInteract()) c.a = 0.4f;
+    if (item && item->ink.a > 0.0f) c = {item->ink.r, item->ink.g, item->ink.b, 1.0f};   // 提示色不随液滴变
+    if (!CanInteract() || (item && !item->enabled)) c.a = 0.4f;
     return c;
 }
 
 void Segmented::PaintLabels(lg::Painter& painter, const lg::Theme& theme, bool prepare) {
     const float h = ItemH();
-    const float is = h >= 38.0f ? 16.0f : 14.0f;
+    const float is_text = h >= 38.0f ? 16.0f : 14.0f;
     const lg::Color back = Surface(theme);
     const float cy = absolute_.y + kMargin + Pad() + h * 0.5f;
     for (size_t i = 0; i < items_.size(); ++i) {
         Entry& e = items_[i];
         float sel = Coverage(i);
         if (static_cast<int>(i) == hot_ && CanInteract()) sel = std::max(sel, 0.45f);
-        const lg::Color ink = Ink(theme, sel);
+        const lg::Color ink = Ink(theme, sel, &e);
         const bool icon = e.icon != lg::Icon::None;
-        const float content = e.icon_only ? is : (icon ? is + 6.0f : 0.0f) + e.run.Size().w;
+        // 只有图标的方形分段：图标是这一格唯一的内容，取分段高的 60%（Medium 18），不是字旁的 14。
+        const float is = e.icon_only ? std::round(h * 0.6f) : is_text;
+        const float badge_w = BadgeW(e);
+        const float content = e.icon_only ? is : (icon ? is + 6.0f : 0.0f) + e.run.Size().w + badge_w;
         const float x0 = absolute_.x + e.x + (e.w - content) * 0.5f;
         const lg::Point at{x0 + (icon ? is + 6.0f : 0.0f), cy - e.run.Size().h * 0.5f};
+        // 计数小珠：字后 6 DIP，18 高的胶囊；有提示色时珠与数字都随它，否则随这一项的字色。
+        const lg::Rect bead{at.x + e.run.Size().w + 6.0f, cy - 9.0f, badge_w - 6.0f, 18.0f};
+        const lg::Color bead_ink = e.badge_tint.a > 0.0f ? lg::Color{e.badge_tint.r, e.badge_tint.g, e.badge_tint.b, ink.a} : ink;
+        const lg::Point bead_at{bead.x + (bead.w - e.badge_run.Size().w) * 0.5f, cy - e.badge_run.Size().h * 0.5f};
         if (prepare) {
             if (!e.icon_only) e.run.Prepare(painter, at, ink, back);
+            if (badge_w > 0.0f) e.badge_run.Prepare(painter, bead_at, bead_ink, back);
             continue;
         }
         if (icon) DrawIcon(painter, e.icon, {x0, cy - is * 0.5f, is, is}, ink);
         if (!e.icon_only) e.run.Draw(painter, at, ink, back);
+        if (badge_w > 0.0f) {
+            painter.FillRoundedRect(bead, 9.0f, {bead_ink.r, bead_ink.g, bead_ink.b, bead_ink.a * (e.badge_tint.a > 0.0f ? 0.16f : 0.10f)});
+            e.badge_run.Draw(painter, bead_at, bead_ink, back);
+        }
         if (FocusVisible() && static_cast<int>(i) == focus_) {
             DrawFocusRing(painter, {absolute_.x + e.x, cy - h * 0.5f, e.w, h}, h * 0.5f);
         }
@@ -258,7 +342,7 @@ void Segmented::Draw(lg::Painter& painter, const lg::Theme& theme) {
         float press;
     };
     std::vector<Drop> drops;
-    if (!multiple_) {
+    if (!multiple_ && selected_ >= 0) {
         const float l = lo_.x, r = hi_.x;
         const float w = std::max(h * 0.6f, r - l);
         const float rest = items_[static_cast<size_t>(std::clamp(selected_, 0, static_cast<int>(items_.size()) - 1))].w;
@@ -270,7 +354,7 @@ void Segmented::Draw(lg::Painter& painter, const lg::Theme& theme) {
         const float p = on_sel ? Clamp01(press_.x) : 0.0f;
         g = ScaleRect(g, 1.0f + kPressGrow * p, 1.0f + kPressGrow * 1.6f * p);
         drops.push_back({g, alpha, on_sel ? press_.x : 0.0f});
-    } else {
+    } else if (multiple_) {
         for (size_t i = 0; i < items_.size(); ++i) {
             const Entry& e = items_[i];
             const float k = Clamp01(e.grow.x);
@@ -392,11 +476,11 @@ bool Segmented::OnKey(uint32_t vk) {
     int next = cur;
     switch (vk) {
     case kVkLeft:
-    case kVkUp: next = std::max(0, cur - 1); break;
+    case kVkUp: next = StepEnabled(cur, -1); break;
     case kVkRight:
-    case kVkDown: next = std::min(n - 1, cur + 1); break;
-    case kVkHome: next = 0; break;
-    case kVkEnd: next = n - 1; break;
+    case kVkDown: next = StepEnabled(cur, 1); break;
+    case kVkHome: next = StepEnabled(-1, 1); break;
+    case kVkEnd: next = StepEnabled(n, -1); break;
     case kVkSpace:
     case kVkReturn:
         if (multiple_) {
@@ -416,7 +500,7 @@ bool Segmented::TickMotion(float dt) {
     bool moving = GlassOf::TickMotion(dt);
     if (items_.empty()) return moving;
     const bool still = MotionScale() <= 0.0f;
-    if (!multiple_ && placed_) {
+    if (!multiple_ && placed_ && selected_ >= 0) {
         const Entry& s = items_[static_cast<size_t>(std::clamp(selected_, 0, static_cast<int>(items_.size()) - 1))];
         const float tl = s.x, tr = s.x + s.w;
         if (still) {
